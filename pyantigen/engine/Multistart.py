@@ -269,6 +269,7 @@ class AnalyticObjective:
         self.n_zeroed = 0
         self.n_fallback = 0        # gradients taken by finite differences because the provider failed
         self.last_error = None
+        self._warned_wall = False
 
     def _ok(self, v):
         return bool(np.isfinite(v)) and v < self.failure_value
@@ -283,6 +284,13 @@ class AnalyticObjective:
         f0 = float(self.objective(x))
         self.n_evals += 1
         if not self._ok(f0):
+            if np.isfinite(f0) and not self._warned_wall:
+                # a real value this large is indistinguishable from the sentinel of a failed evaluation: the point is scored as failed, its gradient is
+                # zero, and a gradient method then stops at once and says it converged. Say so.
+                self._warned_wall = True
+                print(f"  [opt] WARNING: the objective is {f0:.4g} here, at or above the failure value {self.failure_value:g}: it is scored as a failed "
+                      "evaluation (zero gradient), so a gradient method that starts or lands at such a point stops there. Start where the objective is "
+                      "smaller.", flush=True)
             fail = self.penalty if self.penalty is not None else (f0 if np.isfinite(f0) else self.failure_value)
             return float(fail), np.zeros(self.k)
         f0 += self._prior(x)
