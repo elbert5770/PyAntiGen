@@ -126,6 +126,7 @@ def test_pins_mode_has_its_own_files_and_agrees_with_the_walk(tmp_path):
         assert lo == pytest.approx(want[0], abs=0.01) and hi == pytest.approx(want[1], abs=0.01)
 
 
+@pytest.mark.skipif("fork" not in __import__("multiprocessing").get_all_start_methods(), reason="needs the fork start method (not on Windows)")
 def test_build_lock_serialises_processes(tmp_path):
     import multiprocessing as mp
     import time

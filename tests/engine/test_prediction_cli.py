@@ -24,6 +24,20 @@ NAMES, SCALES = ["k_A_to_B", "SF"], ["log10", "log10"]
 OPT = [float(np.log10(0.5)), float(np.log10(2.0))]
 
 
+def _can_symlink():
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        try:
+            os.symlink(d, os.path.join(d, "link"), target_is_directory=True)
+        except (OSError, NotImplementedError):
+            return False
+    return True
+
+
+# the private trees of a run link the project's model folders (Prediction.private_tree); native Windows needs Developer Mode or administrator rights for that
+needs_symlink = pytest.mark.skipif(not _can_symlink(), reason="cannot create symlinks here (Windows without Developer Mode)")
+
+
 @pytest.fixture(scope="module")
 def project(tmp_path_factory):
     base = tmp_path_factory.mktemp("proj")
@@ -59,6 +73,7 @@ def line(files, member, label):
         return z[f"{key}:y"]
 
 
+@needs_symlink
 def test_the_stages_run_and_a_member_means_what_the_fit_meant(project):
     w = project["work"]
     model_run(project, "--predict", "ensemble", "--predict-stage", "members", "--predict-store", str(project["store"]), "--predict-out", str(w / "members.json"))
@@ -103,6 +118,7 @@ def test_the_stages_run_and_a_member_means_what_the_fit_meant(project):
     assert list(w.glob("proj/results/predict/plot1/plot/results/Example/*.png"))
 
 
+@needs_symlink
 def test_a_misspelt_parameter_is_an_error_not_a_member_equal_to_the_optimum(project):
     w = project["work"]
     json.dump({"names": ["k_A_to_B", "kk"], "scales": ["lin", "lin"],
@@ -122,6 +138,7 @@ def test_predict_is_off_by_default_and_refuses_what_it_cannot_do(project):
     assert "none" in model_run(project, "--help").stdout
 
 
+@needs_symlink
 def test_the_projects_hooks_run_in_order_and_what_they_return_is_used(project):
     w = project["work"]
     model_run(project, "--predict", "ensemble", "--predict-stage", "members", "--predict-store", str(project["store"]), "--predict-out", str(w / "members_h.json"))
@@ -151,6 +168,7 @@ def test_the_projects_hooks_run_in_order_and_what_they_return_is_used(project):
     assert line(files, 3, "[B] ADpos_Early")[-1] == pytest.approx(line(files, 0, "[B] ADpos_Early")[-1], rel=1e-9)
 
 
+@needs_symlink
 def test_a_replicate_that_pins_a_fitted_parameter_can_say_so_per_replicate(project):
     w = project["work"]
     model_run(project, "--predict", "ensemble", "--predict-stage", "members", "--predict-store", str(project["store"]), "--predict-out", str(w / "members_p.json"))

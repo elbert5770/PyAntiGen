@@ -112,12 +112,15 @@ def test_amici_status_does_not_import_amici():
 
 
 def test_cache_dirs():
+    def posix(p):                 # the paths are joined with the platform separator; the layout is what is under test
+        return p.replace("\\", "/")
+
     assert B.explicit_cache_dir("/a", {B.ENV_CACHE: "/b"}) == "/a"
     assert B.explicit_cache_dir(None, {B.ENV_CACHE: "/b"}) == "/b"
     assert B.explicit_cache_dir(None, {}) is None
-    assert B.default_cache_dir("linux", {}, "/h") == "/h/.cache/pyantigen/amici_models"
-    assert B.default_cache_dir("darwin", {}, "/h").startswith("/h/Library/Caches")
-    assert B.default_cache_dir("linux", {"XDG_CACHE_HOME": "/x"}, "/h").startswith("/x/")
+    assert posix(B.default_cache_dir("linux", {}, "/h")) == "/h/.cache/pyantigen/amici_models"
+    assert posix(B.default_cache_dir("darwin", {}, "/h")).startswith("/h/Library/Caches")
+    assert posix(B.default_cache_dir("linux", {"XDG_CACHE_HOME": "/x"}, "/h")).startswith("/x/")
     assert B.cache_dir_warning("/h/.cache/p", {"SLURM_JOB_ID": "1"}, "/h")
     assert B.cache_dir_warning("/scratch/p", {"SLURM_JOB_ID": "1"}, "/h") is None
 

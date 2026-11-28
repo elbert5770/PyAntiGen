@@ -9,7 +9,9 @@ import os
 import threading
 import time
 
-from pyantigen.engine.Analytic_gradient import _build_lock
+import pytest
+
+from pyantigen.engine.Analytic_gradient import _build_lock, fcntl
 
 
 def _hold(directory, log, seconds):
@@ -24,6 +26,7 @@ def _intervals_overlap(intervals):
     return any(b[0] < a[1] for a, b in zip(intervals, intervals[1:]))
 
 
+@pytest.mark.skipif(fcntl is None, reason="no POSIX locks (native Windows): the lock is a thread lock there; AMICI runs under WSL or Linux")
 def test_processes_do_not_overlap(tmp_path):
     directory = str(tmp_path / "model_abc")
     with mp.get_context("spawn").Manager() as m:

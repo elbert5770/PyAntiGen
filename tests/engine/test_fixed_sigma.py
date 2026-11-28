@@ -245,7 +245,7 @@ def test_a_parameter_one_arm_does_not_use_is_allowed_but_one_no_arm_reaches_is_n
 
 def test_a_compiled_model_directory_is_one_safe_path_component():
     from pyantigen.engine.Analytic_gradient import _model_directory
-    d = _model_directory("/cache", "Aducanumab 1 mg/kg (Q4W)", "9f6f")
+    d = _model_directory("/cache", "Aducanumab 1 mg/kg (Q4W)", "9f6f").replace("\\", "/")     # platform separator after the cache dir
     assert d == "/cache/Aducanumab_1_mg_kg__Q4W__9f6f"
     assert "/" not in d[len("/cache/"):] and not any(c in d for c in " ()")
-    assert _model_directory("/cache", "SILK_GSI", "ab") == "/cache/SILK_GSI_ab"        # names that were already safe keep their directory
+    assert _model_directory("/cache", "SILK_GSI", "ab").replace("\\", "/") == "/cache/SILK_GSI_ab"        # names that were already safe keep their directory
