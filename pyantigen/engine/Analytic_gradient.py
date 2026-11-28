@@ -520,8 +520,20 @@ class LossGradient:
             raise AnalyticGradientError("the loss is not finite")
         dsse = O.concentrated_nll_dsse(blocks)
         g = np.zeros(len(self.param_names))
+        owner = {id(item["results"]): sim for sim, item in items.items()}
         for rec, dy in zip(sink, jac):
             g += dsse[rec["block"]] * (-2.0 * (rec["weights"] * rec["residuals"]) @ dy[rec["valid"]])
+            if rec.get("sigma_column"):
+                # a sigma that is a model column (noise_variable): the loss 0.5 w r^2 / s^2 + w ln s also moves through s, d/ds = w (1 / s - r^2 / s^3)
+                sim = owner.get(id(rec["result"]))
+                D = None if sim is None else directions.get(sim)
+                if sim is None:
+                    return None
+                if D is None or not D.size:
+                    continue
+                dsig = self._column_jacobian(items[sim]["results"], D, rec["sigma_column"], rec["t_data"])[rec["valid"]]
+                s_i, r_i = rec["sigma"], rec["residuals"]
+                g += (rec["plain_weights"] * (1.0 / s_i - r_i ** 2 / s_i ** 3)) @ dsig
         for k in sorted(self.explicit):                 # the loss names this parameter itself: its own partial, as below
             g[k] += self._explicit_partial(lambda q: self.value(items, q), p_lin, k, f0)
         return f0, g
@@ -637,6 +649,72 @@ def _data_times(groups, replicates, models, sim, t_lo, t_hi):
     return times
 
 
+def _loss_variables(groups, replicates, models, sim):
+    """The result columns the loss reads for *sim*, or ``None`` if some observable is not a plain column name (a callable or an expression:
+    anything could be read, so nothing may be left out)."""
+    names = set()
+    for g in groups.values():
+        for elem in g.get("loss_elements", []):
+            sims = list(elem.get("simulations", [])) or [elem.get("simulation")]
+            if sim not in sims:
+                continue
+            data_sim = elem.get("data_simulation") or sims[0]
+            lc_fn = elem.get("loss_config")
+            lc = lc_fn(replicates[data_sim]) if callable(lc_fn) else lc_fn
+            for obs in (lc or {}).get("observables", []):
+                var = obs.get("observed_variable")
+                if not isinstance(var, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", var):
+                    return None
+                names.add(var)
+                if obs.get("noise_variable"):                      # its sigma is a column too: its derivatives are needed
+                    names.add(str(obs["noise_variable"]))
+    return names or None
+
+
+def structural_symbols(sbml, targets):
+    """Every symbol of an SBML model that can influence *targets*: the closure over assignment and rate rules, initial assignments, and for a species
+    the kinetic laws and the species of every reaction it is in (and its compartment). A parameter outside it has a zero derivative of every target,
+    whatever the state; one inside it may still have zero effect (a flag that multiplies zero), which is only an unneeded sensitivity.
+
+    Returns ``None`` if a target is not a symbol of the model."""
+    import libsbml
+    doc = libsbml.readSBMLFromString(sbml)
+    model = doc.getModel()
+
+    def symbols(math):
+        return set(re.findall(r"[A-Za-z_][A-Za-z_0-9]*", libsbml.formulaToL3String(math))) if math is not None else set()
+
+    uses = {}
+    for i in range(model.getNumRules()):
+        rule = model.getRule(i)
+        uses.setdefault(rule.getVariable(), set()).update(symbols(rule.getMath()))
+    for i in range(model.getNumInitialAssignments()):
+        ia = model.getInitialAssignment(i)
+        uses.setdefault(ia.getSymbol(), set()).update(symbols(ia.getMath()))
+    known = {model.getSpecies(i).getId() for i in range(model.getNumSpecies())}
+    known |= {model.getParameter(i).getId() for i in range(model.getNumParameters())}
+    known |= {model.getCompartment(i).getId() for i in range(model.getNumCompartments())}
+    for i in range(model.getNumSpecies()):
+        sp = model.getSpecies(i)
+        uses.setdefault(sp.getId(), set()).add(sp.getCompartment())
+    for i in range(model.getNumReactions()):
+        rx = model.getReaction(i)
+        members = ([x.getSpecies() for x in rx.getListOfReactants()] + [x.getSpecies() for x in rx.getListOfProducts()]
+                   + [x.getSpecies() for x in rx.getListOfModifiers()])
+        law = symbols(rx.getKineticLaw().getMath()) if rx.isSetKineticLaw() else set()
+        for sp in [x.getSpecies() for x in rx.getListOfReactants()] + [x.getSpecies() for x in rx.getListOfProducts()]:
+            uses.setdefault(sp, set()).update(members, law)
+    if any(v not in known for v in targets):
+        return None
+    seen, stack = set(targets), list(targets)
+    while stack:
+        for n in uses.get(stack.pop(), ()):
+            if n not in seen:
+                seen.add(n)
+                stack.append(n)
+    return seen
+
+
 def freeze_stale_assignments(sbml, r, protected=(), varying=(), everything=False):
     """The SBML with the parameters RoadRunner leaves stale made plain, at the values RoadRunner holds.
 
@@ -718,7 +796,8 @@ class _SimGradient:
     """AMICI's view of one simulation: the compiled event-free model, the schedule, the parameter replay."""
 
     def __init__(self, name, replicate, model, models, groups, replicates, param_names, probes, *,
-                 model_text, paths, cache_dir, rtol, atol, max_steps, verbose, seed=None, extra_times=(), retry=None):
+                 model_text, paths, cache_dir, rtol, atol, max_steps, verbose, seed=None, extra_times=(), retry=None,
+                 share_models=False, prune=False):
         from pyantigen.engine.Optimize import OptRoadRunnerProxy, remember_parameter_baseline
         from pyantigen.engine.Scaled_amici import (AmiciSegmentRunner, _plain_parameters,
                                                    compile_model, concentration_outputs)
@@ -772,14 +851,24 @@ class _SimGradient:
         usable, dropped = self._usable_columns(r, sbml, columns)
         self.columns = ["time"] + usable
         self.dropped = dropped
+        self._reaches = None                    # the free parameters that can reach this simulation's loss (set below when pruning)
+        if prune:
+            wanted = _loss_variables(groups, replicates, models, name)
+            if wanted is not None and wanted <= set(usable):
+                reach_syms = structural_symbols(sbml, wanted)
+                if reach_syms is not None:
+                    self._reaches = [p for p in self.free if p in reach_syms]
 
         scaled = scale_model(sbml, schedule)
         self.scaled = scaled
         outputs = concentration_outputs(sbml, usable)
         tag = hashlib.sha256(json.dumps([scaled.sbml, sorted(self.free), list(outputs.items())],
                                         sort_keys=True).encode()).hexdigest()[:16]
-        directory = _model_directory(cache_dir, name, tag)
-        module_name = re.sub(r"\W", "_", f"pag_{name}_{tag}")
+        # share_models: the compiled model is fixed by its hash (the event-free SBML, the free parameters, the outputs), not by the simulation's
+        # name, so simulations whose hash agrees (a screen of 170 conditions that differ in inputs and data only) use one build instead of one each
+        label = "shared" if share_models else name
+        directory = _model_directory(cache_dir, label, tag)
+        module_name = re.sub(r"\W", "_", f"pag_{label}_{tag}")
         import amici
         init = os.path.join(directory, module_name, "__init__.py")
         with _build_lock(directory):       # an __init__.py seen without the lock may belong to a build still in progress
@@ -852,7 +941,7 @@ class _SimGradient:
         # rows the loss reads that are not data times (a pre-dose baseline), asked for in the settings
         anchors |= {t for t in self.extra_times if self.t_start < t <= self.t_last}
         T = np.array(sorted(times | anchors))
-        wrt = self.free
+        wrt = self.free if self._reaches is None else self._reaches
         Y, SY = self.runner.run_outputs(theta, self.t_start, self.t_last, list(T), wrt=wrt,
                                         initial={**self.seed, **(direct or {})} or None, initial_inputs=inputs)
         # d(output)/d(fitted) = d(output)/d(model parameter) . d(model parameter)/d(fitted)
@@ -915,14 +1004,14 @@ class AmiciGradient:
     points at which the parameter reach is probed). *settings* is the ``analytic_gradient`` dict of the
     spec's ``optimizer_kwargs``: ``rtol``, ``atol``, ``max_steps`` (AMICI), ``rel_step`` (the loss
     differentiation), ``cache_dir`` (compiled models), ``seed`` (``{state: amount}`` given to AMICI at the
-    start of every run on top of the model's own initial state; see the module's docs), ``retry`` (``[[rtol, atol], ...]``: tolerances a failed AMICI segment is run again under, in order, until one succeeds), ``priors`` (``[{"param", "ref", "sigma", "side"}]``: log10 penalties on fitted parameters, see :meth:`_parse_priors`), ``extra_times``
+    start of every run on top of the model's own initial state; see the module's docs), ``retry`` (``[[rtol, atol], ...]``: tolerances a failed AMICI segment is run again under, in order, until one succeeds), ``prune_sensitivities`` (default False: AMICI differentiates every simulation with respect to every free parameter; True: only those that can reach the observables the loss reads, found from the model's rules, reactions and initial assignments), ``share_models`` (default False: a compiled model is named after its simulation; True: after its hash alone, so simulations with the same model, free parameters and outputs share one build), ``priors`` (``[{"param", "ref", "sigma", "side", "kind"}]``: penalties on fitted parameters, log10 or linear, see :meth:`_parse_priors`), ``extra_times``
     (``{simulation: [t, ...]}``: output rows the loss reads that are not data times, such as a pre-dose
     baseline; AMICI's table has rows only at data times and these).
     """
 
     DEFAULTS = {"provider": "amici", "rtol": 1e-10, "atol": 1e-12, "max_steps": 2_000_000,
                 "rel_step": 1e-5, "cache_dir": None, "verbose": True, "seed": None,
-                "extra_times": None, "retry": None, "priors": None}
+                "extra_times": None, "retry": None, "priors": None, "share_models": False, "prune_sensitivities": False}
 
     @classmethod
     def resolve(cls, optimizer_kwargs):
@@ -956,7 +1045,8 @@ class AmiciGradient:
                 name, rep, models[name], models, groups, replicates, param_names, probes,
                 model_text=model_text, paths=paths, cache_dir=cache_dir, rtol=settings["rtol"],
                 atol=settings["atol"], max_steps=settings["max_steps"], verbose=settings["verbose"],
-                seed=settings["seed"], extra_times=(settings["extra_times"] or {}).get(name, ()), retry=settings["retry"])
+                seed=settings["seed"], extra_times=(settings["extra_times"] or {}).get(name, ()), retry=settings["retry"],
+                share_models=settings["share_models"], prune=settings["prune_sensitivities"])
         never = _never_reached(self.param_names, [sim.lost for sim in self.sims.values()])
         if never:
             raise AnalyticGradientError(
@@ -969,32 +1059,63 @@ class AmiciGradient:
 
     @staticmethod
     def _parse_priors(priors, param_names):
-        """``[(index, ref, sigma, side)]`` from the settings' ``priors``: ``{"param", "ref" (linear), "sigma" (decades), "side"}``.
+        """``[(index, ref, sigma, side, kind)]`` from the settings' ``priors``: ``{"param", "ref", "sigma", "side", "kind"}``.
 
-        The residual ``max(0, log10(ref / p)) / sigma`` for ``side="below"`` (a penalty on p under ref), ``max(0, log10(p / ref)) / sigma`` for
-        ``"above"``, ``log10(p / ref) / sigma`` for ``"both"`` (a log-normal prior). It joins the data's residual vector, so the loss is
-        ``const + 0.5 r.r`` with the prior's ``0.5 (log10 ratio / sigma)^2`` in it, and the FIM, the Wald intervals and the profile include it.
-        The value is C1 at ``ref`` for the one-sided kinds. A prior on a parameter that is not fitted is an error.
+        ``kind`` (default ``"lognormal"``):
+
+        * ``"lognormal"``: ``ref`` (linear, > 0) and ``sigma`` (decades). The residual ``max(0, log10(ref / p)) / sigma`` for ``side="below"`` (a penalty on p
+          under ref), ``max(0, log10(p / ref)) / sigma`` for ``"above"``, ``log10(p / ref) / sigma`` for ``"both"`` (a log-normal prior; PEtab's
+          ``parameterScaleNormal`` on a log10 parameter). It joins the data's residual vector, so the loss is ``const + 0.5 r.r`` with the prior's
+          ``0.5 (log10 ratio / sigma)^2`` in it, and the FIM, the Wald intervals and the profile include it. C1 at ``ref`` for the one-sided kinds.
+        * ``"normal"``: a normal prior on the parameter itself, ``0.5 ((p - ref) / sigma)^2`` (``ref`` any number, ``sigma`` > 0; PEtab's ``normal`` or
+          ``parameterScaleNormal`` on a linear parameter).
+        * ``"laplace"``: ``|p - ref| / sigma`` on the parameter itself (PEtab's ``laplace`` / ``parameterScaleLaplace`` on a linear parameter), written as the
+          residual ``sqrt(2 |p - ref| / sigma)`` so that the loss and its gradient (``sign(p - ref) / sigma``) are right. Its Jacobian is infinite
+          at ``ref``: it has no usable residual form, and :meth:`linear_residual_jacobian` (Levenberg-Marquardt, the FIM) refuses it.
+
+        A prior on a parameter that is not fitted is an error.
         """
         out = []
         for item in (priors or []):
             name, ref, sigma = item["param"], float(item["ref"]), float(item["sigma"])
             side = item.get("side", "both")
+            kind = item.get("kind", "lognormal")
+            if kind not in ("lognormal", "normal", "laplace"):
+                raise AnalyticGradientError(f"prior on {name}: kind must be lognormal, normal or laplace, not {kind!r}")
             if side not in ("below", "above", "both"):
                 raise AnalyticGradientError(f"prior on {name}: side must be below, above or both, not {side!r}")
+            if kind != "lognormal" and side != "both":
+                raise AnalyticGradientError(f"prior on {name}: a {kind} prior has no sides")
             if name not in param_names:
                 raise AnalyticGradientError(f"prior on {name}: not a fitted parameter ({list(param_names)})")
-            if not (ref > 0 and sigma > 0):
-                raise AnalyticGradientError(f"prior on {name}: ref and sigma must be positive")
-            out.append((list(param_names).index(name), ref, sigma, side))
+            if not sigma > 0 or (kind == "lognormal" and not ref > 0):
+                raise AnalyticGradientError(f"prior on {name}: ref (a log-normal's) and sigma must be positive")
+            out.append((list(param_names).index(name), ref, sigma, side, kind))
         return out
 
-    def prior_terms(self, p_lin):
-        """``(rp, Jp)``: the priors' residuals and their derivatives with respect to the linear parameters (``Jp`` is len(priors) x K)."""
+    def prior_terms(self, p_lin, residual_form=False):
+        """``(rp, Jp)``: the priors' residuals and their derivatives with respect to the linear parameters (``Jp`` is len(priors) x K).
+
+        ``residual_form=True`` is for the callers that treat the residuals as a least-squares problem (``linear_residual_jacobian``): a Laplace prior
+        has no such form and raises."""
         K = len(self.param_names)
         rp, Jp = np.zeros(len(self.priors)), np.zeros((len(self.priors), K))
-        for m, (k, ref, sigma, side) in enumerate(self.priors):
+        for m, (k, ref, sigma, side, kind) in enumerate(self.priors):
             p = float(p_lin[k])
+            if kind == "normal":
+                rp[m] = (p - ref) / sigma
+                Jp[m, k] = 1.0 / sigma
+                continue
+            if kind == "laplace":
+                if residual_form:
+                    raise AnalyticGradientError(
+                        f"prior on {self.param_names[k]}: a Laplace prior is |p - ref| / sigma, not a sum of squares, so it has no residual "
+                        "Jacobian (Levenberg-Marquardt, the FIM); use a gradient method such as L-BFGS-B")
+                u = p - ref
+                rp[m] = np.sqrt(2.0 * abs(u) / sigma)
+                # 0.5 r^2 = |u| / sigma; Jp.T @ rp = sign(u) / sigma is the gradient of the loss (0 at the corner, a subgradient)
+                Jp[m, k] = (np.sign(u) / (sigma * rp[m])) if rp[m] > 0 else 0.0
+                continue
             if not p > 0:
                 raise AnalyticGradientError(f"prior on {self.param_names[k]}: the parameter is {p}, not positive")
             x = np.log10(p / ref)                              # > 0 above ref
@@ -1056,7 +1177,7 @@ class AmiciGradient:
         self.n_calls += 1
         r, J, const = self.loss.residual_jacobian(items, dirs, p_lin)
         if self.priors:
-            rp, Jp = self.prior_terms(p_lin)
+            rp, Jp = self.prior_terms(p_lin, residual_form=True)
             r, J = np.concatenate([r, rp]), np.vstack([J, Jp])
         return r, J, const
 
@@ -1077,6 +1198,14 @@ class AmiciGradient:
             for rn, tol in runners:
                 rn._tol = tol
                 rn._set_tolerances(*tol)
+
+    def prior_value(self, x_opt):
+        """The priors' share of the objective at *x_opt* (optimizer space): what :meth:`__call__` includes the derivative of. 0 without priors."""
+        if not self.priors:
+            return 0.0
+        from pyantigen.engine.Optimize import _to_linear
+        rp, _Jp = self.prior_terms(_to_linear(np.asarray(x_opt, dtype=float), self.scales))
+        return 0.5 * float(rp @ rp)
 
     def __call__(self, x_opt):
         """The gradient in optimizer space (a log10 parameter's derivative is taken with respect to log10 p)."""

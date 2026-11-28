@@ -593,11 +593,14 @@ def _known_sigma_for(obs_cfg, obs_df=None, valid=None):
       * ``noise_column``  per-datapoint sigma from the data (PEtab style). The block is scored in units of those
                           sigmas, so its declared sigma is 1.0 (:func:`_point_sigma_for` supplies the per-point
                           values and :func:`_record_block` keeps ``sum ln sigma_i``);
+      * ``noise_variable``  the sigma of each point is a column of the simulation (a model variable, e.g. an assignment rule
+                          ``sigma_y := sd_abs + sd_rel * y``), read at the data times: scored like ``noise_column``, but the sigma
+                          moves with the parameters (:func:`_model_sigma_for`; its derivative is in the AMICI gradient);
       * ``sigma_method="fixed"`` with ``sigma_value``.
     ``sigma_method="relative"`` is rejected (:func:`_reject_unsupported_noise`): it depends on the prediction, so it
     changes every evaluation and is not a fixed known sigma. Everything else estimates sigma.
     """
-    if obs_cfg.get("noise_column"):
+    if obs_cfg.get("noise_column") or obs_cfg.get("noise_variable"):
         return 1.0
     if obs_cfg.get("sigma_method") == "fixed":
         v = obs_cfg.get("sigma_value")
@@ -628,6 +631,31 @@ def _point_sigma_for(obs_cfg, obs_df, valid):
             f"loss_config observable {obs_cfg.get('observed_variable')!r}: noise_column {col!r} has {int(bad.sum())} "
             f"scored row(s) that are not a positive finite sigma (first: {s[bad][0]!r}). Every scored point needs one.")
     return s
+
+
+def _model_sigma_for(obs_cfg, result, t_sim, t_data, valid):
+    """The per-datapoint sigmas of an observable that names a ``noise_variable``: that column of the simulation at the data times, on the valid
+    rows. None without one.
+
+    The sigma is a function of the parameters (PEtab's ``sd_abs + sd_rel * y`` with both estimated), so the scored block is ``0.5 sum w (r / sigma_i)^2 +
+    sum w ln sigma_i`` with sigma_i of THIS evaluation. It is not a sum of squares of anything fixed: the residual form (Levenberg-Marquardt) refuses it.
+    A sigma that is not positive and finite at some point makes the loss NaN there, as any failed evaluation does.
+    """
+    col = obs_cfg.get("noise_variable")
+    if not col:
+        return None
+    if _RESIDUAL_SINK is not None:
+        from pyantigen.engine.Analytic_gradient import AnalyticGradientError
+        raise AnalyticGradientError(
+            f"observable {obs_cfg.get('observed_variable')!r}: noise_variable={col!r} makes sigma depend on the parameters, so the loss is not a sum of "
+            "squares and has no residual form; use L-BFGS-B or another gradient method")
+    try:
+        column = np.asarray(result[col], dtype=float)
+    except Exception as exc:
+        raise ValueError(f"loss_config observable {obs_cfg.get('observed_variable')!r}: noise_variable {col!r} is not a column of the simulation "
+                         "(list it in the replicate's Observed_species)") from exc
+    sigma = np.interp(t_data, t_sim, column)[valid]
+    return np.where(np.isfinite(sigma) & (sigma > 0), sigma, np.nan)
 
 
 def _reject_unsupported_noise(obs_cfg):
@@ -1307,10 +1335,12 @@ def loss_function_evaluated(
             loss_type = obs_cfg.get("loss_type", "nll")
 
             block_id = block_key if block_key is not None else exp_id
-            point_sigma = None
+            point_sigma, model_sigma = None, None
             if blocks is not None:
                 _reject_unsupported_noise(obs_cfg)
                 point_sigma = _point_sigma_for(obs_cfg, obs_df, valid)
+                if obs_cfg.get("noise_variable"):
+                    point_sigma = model_sigma = _model_sigma_for(obs_cfg, result, t_sim, t_data, valid)
             scored_weights, log_sigma = obs_weights_v, None
             if point_sigma is not None:      # a sigma on every point: weights w / sigma^2 and the constant sum w ln sigma
                 scored_weights = obs_weights_v / point_sigma ** 2
@@ -1332,7 +1362,10 @@ def loss_function_evaluated(
                 _PREDICTION_SINK.append({"block": (block_id, _short_obs_label(pobs)), "result": result, "column": obs_col,
                                          "predict": (lambda tab, _o=obs, _p=param_dict: _observable_series(_o, tab, _p)),
                                          "y_pred": y_pred, "t_data": t_data, "valid": valid, "weights": scored_weights,
-                                         "residuals": residuals})
+                                         "residuals": residuals,
+                                         # a sigma that is a model column: its derivative enters the gradient (Analytic_gradient._exact_gradient)
+                                         "sigma_column": obs_cfg.get("noise_variable") if model_sigma is not None else None,
+                                         "sigma": model_sigma, "plain_weights": obs_weights_v})
             if seen is not None:
                 # Pre-pooling identity. Block count cannot measure data coverage
                 # once several elements share a sigma_block, so record which
@@ -1593,6 +1626,9 @@ def loss_function_composite(
         point_sigma = None
         if blocks is not None:
             _reject_unsupported_noise(obs_cfg)
+            if obs_cfg.get("noise_variable"):
+                raise ValueError(f"loss_config observable {obs_cfg.get('observed_variable')!r}: noise_variable cannot be combined with a composite "
+                                 "(aggregated) observable")
             point_sigma = _point_sigma_for(obs_cfg, obs_df, valid)
         scored_weights, log_sigma = obs_weights_v, None
         if point_sigma is not None:      # a sigma on every point: weights w / sigma^2 and the constant sum w ln sigma

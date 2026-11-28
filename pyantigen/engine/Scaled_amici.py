@@ -290,19 +290,29 @@ class AmiciSegmentRunner:
                                    f"status {int(rdata.status)}; {list(rdata.messages)[:2]}")
             cols = [self._index[n] for n in self.states]
 
+            # each result field is converted once per segment (the conversion from AMICI's vectors is element by element, and the sensitivities of
+            # many parameters at many outputs are most of what it moves)
+            RX = np.array(rdata.x)
+            RSX = np.array(rdata.sx) if npar else None
+            RY = RSY = None
+
             def read(k):
-                out_x.append(np.array(rdata.x)[k][cols])
-                out_s.append(np.array(rdata.sx)[k].reshape(npar, nx)[:, cols].T if npar else np.zeros((len(cols), 0)))
+                nonlocal RY, RSY
+                out_x.append(RX[k][cols])
+                out_s.append(RSX[k].reshape(npar, nx)[:, cols].T if npar else np.zeros((len(cols), 0)))
                 if outputs:
-                    out_y.append(np.array(rdata.y)[k][self._output_index])
-                    out_sy.append(np.array(rdata.sy)[k].reshape(npar, -1)[:, self._output_index].T
+                    if RY is None:
+                        RY = np.array(rdata.y)
+                        RSY = np.array(rdata.sy) if npar else None
+                    out_y.append(RY[k][self._output_index])
+                    out_sy.append(RSY[k].reshape(npar, -1)[:, self._output_index].T
                                   if npar else np.zeros((len(self._output_index), 0)))
 
             if seg.observed_start:
                 read(0)
-            x = np.array(rdata.x)[-1].copy()
+            x = RX[-1].copy()
             if npar:
-                sx = np.array(rdata.sx)[-1].reshape(npar, nx).copy()
+                sx = RSX[-1].reshape(npar, nx).copy()
             if seg.observed:
                 read(-1)
         return np.array(out_x), np.array(out_s), np.array(out_y), np.array(out_sy)

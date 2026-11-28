@@ -241,7 +241,10 @@ class AnalyticObjective:
     """``x -> (f, gradient)`` for scipy's ``jac=True``, with the gradient from a provider.
 
     ``objective(x)`` is the engine's own objective, so the value, the best-so-far
-    bookkeeping and the failure handling are exactly what they were. ``gradient(x)``
+    bookkeeping and the failure handling are exactly what they were; a provider that
+    carries penalties of its own (``prior_value(x)``, the ``priors`` of
+    ``analytic_gradient``) has them added to the value, so that the value and the
+    gradient it returns describe one function. ``gradient(x)``
     returns d(objective)/dx in the same (optimizer) space -- for the concentrated NLL,
     ``pyantigen.engine.Analytic_gradient.AmiciGradient``.
 
@@ -270,6 +273,11 @@ class AnalyticObjective:
     def _ok(self, v):
         return bool(np.isfinite(v)) and v < self.failure_value
 
+    def _prior(self, x):
+        """The provider's own penalty at *x* (0 when it has none)."""
+        fn = getattr(self.gradient, "prior_value", None)
+        return 0.0 if fn is None else float(fn(x))
+
     def __call__(self, x):
         x = np.asarray(x, dtype=float)
         f0 = float(self.objective(x))
@@ -277,6 +285,7 @@ class AnalyticObjective:
         if not self._ok(f0):
             fail = self.penalty if self.penalty is not None else (f0 if np.isfinite(f0) else self.failure_value)
             return float(fail), np.zeros(self.k)
+        f0 += self._prior(x)
         self.last_f = f0
         try:
             g = np.asarray(self.gradient(x), dtype=float)
@@ -287,7 +296,7 @@ class AnalyticObjective:
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"
             self.n_fallback += 1
-            fd = FDObjective(lambda pts: [self.objective(p) for p in pts], self.bounds, self.scales,
+            fd = FDObjective(lambda pts: [self.objective(p) + self._prior(p) for p in pts], self.bounds, self.scales,
                              step=self.fd_step, scheme="forward", failure_value=self.failure_value,
                              penalty=self.penalty)
             _f, g = fd(x)
