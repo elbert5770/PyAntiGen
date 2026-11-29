@@ -45,6 +45,34 @@ def _script_in(tmp_path, sub="scripts"):
     return str(d / "build.py")
 
 
+def test_add_reaction_warns_when_a_name_is_reused():
+    """Antimony keeps one reaction per name, so a repeated name silently drops the earlier reaction: it has to be reported."""
+    m = PyAntiGen("m")
+    m.add_reaction("prod", "[0]", "[A_x]", "MA", "kprod", compartment_reverse="x")
+    with pytest.warns(UserWarning, match="'prod' already exists") as caught:
+        m.add_reaction("prod", "[0]", "[B_x]", "MA", "kprod2", compartment_reverse="x")
+    assert len(caught) == 1 and caught[0].filename == __file__  # points at the caller
+    assert len(m.reactions) == 2  # still added: the warning does not change the behaviour
+
+
+def test_add_reaction_warns_through_a_module_and_ignores_unique_and_unnamed(recwarn):
+    from pyantigen.generate.module_base import PyAntiGenModule
+
+    class Twice(PyAntiGenModule):
+        def build(self):
+            self.add_reaction("r", "[0]", "[A_x]", "MA", "k", compartment_reverse="x")
+            self.add_reaction("r", "[0]", "[B_x]", "MA", "k", compartment_reverse="x")
+
+    m = PyAntiGen("m")
+    m.add_reaction("", "[0]", "[C_x]", "MA", "k", compartment_reverse="x")  # unnamed twice: not checked
+    m.add_reaction("", "[0]", "[D_x]", "MA", "k", compartment_reverse="x")
+    m.add_reaction("other", "[0]", "[E_x]", "MA", "k", compartment_reverse="x")
+    assert len(recwarn) == 0
+    Twice(m)
+    assert [str(w.message) for w in recwarn if "'r' already exists" in str(w.message)] and len(recwarn) == 1
+    assert recwarn[0].filename == __file__
+
+
 def test_generate_writes_project_tree_next_to_scripts_dir(tmp_path):
     m = PyAntiGen("m")
     _build(m)

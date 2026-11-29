@@ -18,6 +18,7 @@ module imports it only when a runner is built.
 """
 import json
 import os
+import types
 
 import numpy as np
 
@@ -116,8 +117,12 @@ class AmiciSegmentRunner:
         AMICI had to rename (``y`` -> ``amici_y``) is found either way.
     """
 
-    def __init__(self, scaled, schedule, module, states, rtol=1e-12, atol=1e-14, max_steps=100000, retry=None):
+    def __init__(self, scaled, schedule, module, states, rtol=1e-12, atol=1e-14, max_steps=100000, retry=None, fsa=None):
         amici, sundials, _ = _amici()
+        # ``fsa``: (rtol, atol) of the sensitivities where they are not those of the states (None, or a None entry: the states'). A sharp switch (Lang: an APC/Cdh1
+        # complex rising 68-fold within seconds) makes the sensitivities of hundreds of parameters spike, and CVODES then fails its error test on them at a step of
+        # 1e-10 of the time, though the states are easy: a gradient needs its sensitivities to 1e-3 or so, not to the states' 1e-8.
+        self._fsa = tuple(fsa) if fsa else None
         self.retry = [(float(r), float(t)) for r, t in (retry or ())]
         self.retries_used = 0       # segments that needed a retry, over the life of the runner (the caller may report it)
         self._tol = (rtol, atol)
@@ -129,8 +134,7 @@ class AmiciSegmentRunner:
         self.solver.set_sensitivity_method(sundials.SensitivityMethod.forward)
         self.solver.set_relative_tolerance(rtol)
         self.solver.set_absolute_tolerance(atol)
-        self.solver.set_relative_tolerance_fsa(rtol)
-        self.solver.set_absolute_tolerance_fsa(atol)
+        self._set_fsa_tolerances(rtol, atol)
         self.solver.set_max_steps(max_steps)
         self.state_ids = list(self.model.get_state_ids())
         self.free_ids = list(self.model.get_free_parameter_ids())
@@ -150,8 +154,13 @@ class AmiciSegmentRunner:
     def _set_tolerances(self, rtol, atol):
         self.solver.set_relative_tolerance(rtol)
         self.solver.set_absolute_tolerance(atol)
-        self.solver.set_relative_tolerance_fsa(rtol)
-        self.solver.set_absolute_tolerance_fsa(atol)
+        self._set_fsa_tolerances(rtol, atol)
+
+    def _set_fsa_tolerances(self, rtol, atol):
+        """The sensitivities' tolerances: the ones given for them (``fsa``), else those of the states."""
+        r_fsa, a_fsa = self._fsa if self._fsa else (None, None)
+        self.solver.set_relative_tolerance_fsa(rtol if r_fsa is None else r_fsa)
+        self.solver.set_absolute_tolerance_fsa(atol if a_fsa is None else a_fsa)
 
     @staticmethod
     def _read_output_names(module):
@@ -251,6 +260,7 @@ class AmiciSegmentRunner:
             initial_inputs = self.scaled.initial_inputs
         plan = self.schedule.plan(t_start, t_end, observation_times, params=theta, wrt=wrt,
                                   initial=initial_inputs, states=self.scaled.jump_states)
+        plan = self._merge_plain(plan)
         for seg in plan:
             constants = self.scaled.segment_constants(seg)
             fixed = dict(zip(self.fixed_ids, self._fixed_defaults))
@@ -272,7 +282,11 @@ class AmiciSegmentRunner:
             if npar:
                 model.set_initial_state_sensitivities(list(sx.ravel()))
             # a time read right after the switch that opens this segment is its t = 0 output
-            model.set_timepoints([0.0, 1.0] if seg.observed_start else [1.0])
+            taus = getattr(seg, "merged_times", None)
+            if taus is not None:
+                model.set_timepoints(([0.0] if seg.observed_start else []) + list(taus))
+            else:
+                model.set_timepoints([0.0, 1.0] if seg.observed_start else [1.0])
             rdata = self._sundials.run_simulation(model, solver)
             if int(rdata.status) != self._sundials.AMICI_SUCCESS and self.retry:
                 # CVODES's error test can fail at a step of ~1e-8 h right after a bolus at some parameter values and not at the next ones, whether the
@@ -313,6 +327,32 @@ class AmiciSegmentRunner:
             x = RX[-1].copy()
             if npar:
                 sx = RSX[-1].reshape(npar, nx).copy()
-            if seg.observed:
+            if taus is not None:                   # a merged run: every observed boundary of the segments it replaces
+                first = 1 if seg.observed_start else 0
+                for j in range(len(taus)):
+                    read(first + j)
+            elif seg.observed:
                 read(-1)
         return np.array(out_x), np.array(out_s), np.array(out_y), np.array(out_sy)
+
+    def _merge_plain(self, plan):
+        """One segment, with an output time for each observed boundary, in place of a run of segments that nothing separates.
+
+        The schedule cuts the window at every observation time, so that outputs are read only at fixed points of ``s``. That is needed where something is clock-driven
+        (an input, a boundary that moves with a parameter, a curve, a step or a bolus). A model with none of those (``replicate["no_inputs"]``: an unperturbed run) has the
+        same constants in every segment but its start and end, and time is a plain rescaling, ``t = t0 + (t1 - t0) s``: the segments are one run of AMICI whose output times are
+        ``s_k = (t_k - t0) / (t1 - t0)``. With 600 observation times that is one call instead of 600, each of which sets up the sensitivities of every parameter again.
+        """
+        scaled = self.scaled
+        if (len(plan) < 2 or scaled.inputs or scaled.moving or getattr(scaled, "curves", None)
+                or any(g.jumps or g.step is not None or any(g.dt0) or any(g.dt1) for g in plan)):
+            return plan
+        first, last = plan[0], plan[-1]
+        merged = types.SimpleNamespace(**{name: getattr(first, name) for name in type(first).__slots__})     # PlanSegment has fixed slots
+        merged.end, merged.t1, merged.observed = last.end, last.t1, last.observed
+        span = float(last.t1) - float(first.t0)
+        times = [(float(g.t1) - float(first.t0)) / span for g in plan if g.observed]
+        if last.observed:
+            times[-1] = 1.0
+        merged.merged_times = times
+        return [merged]

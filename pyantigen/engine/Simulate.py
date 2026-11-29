@@ -1090,9 +1090,13 @@ def _run_blocks(r, block_list, last_tracked_idx, observed_species, label, runner
             else:
                 res, _ = safe_simulate(r, block, observed_species, label=label)
         except Exception as exc:
+            # a block with an explicit output grid ('times') has no 'start' or 'end'
+            span = block.get('times')
+            lo = block['start'] if span is None else span[0]
+            hi = block['end'] if span is None else span[-1]
             raise RuntimeError(
                 f"Integration failed in block {i} "
-                f"[{block['start']:.4g}, {block['end']:.4g}]: {exc}"
+                f"[{lo:.4g}, {hi:.4g}]: {exc}"
             ) from exc
 
         if not tracked:

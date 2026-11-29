@@ -797,7 +797,7 @@ class _SimGradient:
 
     def __init__(self, name, replicate, model, models, groups, replicates, param_names, probes, *,
                  model_text, paths, cache_dir, rtol, atol, max_steps, verbose, seed=None, extra_times=(), retry=None,
-                 share_models=False, prune=False):
+                 share_models=False, prune=False, fsa=None):
         from pyantigen.engine.Optimize import OptRoadRunnerProxy, remember_parameter_baseline
         from pyantigen.engine.Scaled_amici import (AmiciSegmentRunner, _plain_parameters,
                                                    compile_model, concentration_outputs)
@@ -880,7 +880,7 @@ class _SimGradient:
                           f"{len(usable)} output(s) -> {directory}", flush=True)
                 module = compile_model(scaled, module_name, directory, free=self.free, outputs=outputs)
         self.runner = AmiciSegmentRunner(scaled, schedule, module, states=[], rtol=rtol, atol=atol,
-                                         max_steps=max_steps, retry=retry)
+                                         max_steps=max_steps, retry=retry, fsa=fsa)
         self.t_start, self.t_first, self.t_last = _tracked_window(settings)
         self.seed = {str(k): float(v) for k, v in (seed or {}).items()}
 
@@ -1004,14 +1004,15 @@ class AmiciGradient:
     points at which the parameter reach is probed). *settings* is the ``analytic_gradient`` dict of the
     spec's ``optimizer_kwargs``: ``rtol``, ``atol``, ``max_steps`` (AMICI), ``rel_step`` (the loss
     differentiation), ``cache_dir`` (compiled models), ``seed`` (``{state: amount}`` given to AMICI at the
-    start of every run on top of the model's own initial state; see the module's docs), ``retry`` (``[[rtol, atol], ...]``: tolerances a failed AMICI segment is run again under, in order, until one succeeds), ``prune_sensitivities`` (default False: AMICI differentiates every simulation with respect to every free parameter; True: only those that can reach the observables the loss reads, found from the model's rules, reactions and initial assignments), ``share_models`` (default False: a compiled model is named after its simulation; True: after its hash alone, so simulations with the same model, free parameters and outputs share one build), ``priors`` (``[{"param", "ref", "sigma", "side", "kind"}]``: penalties on fitted parameters, log10 or linear, see :meth:`_parse_priors`), ``extra_times``
+    start of every run on top of the model's own initial state; see the module's docs), ``retry`` (``[[rtol, atol], ...]``: tolerances a failed AMICI segment is run again under, in order, until one succeeds), ``prune_sensitivities`` (default False: AMICI differentiates every simulation with respect to every free parameter; True: only those that can reach the observables the loss reads, found from the model's rules, reactions and initial assignments), ``fsa_rtol`` / ``fsa_atol`` (default None: the sensitivities are integrated to ``rtol`` / ``atol`` like the states; a number gives them their own, usually looser, tolerance: a sharp switch makes the sensitivities of many parameters spike, and CVODES fails its error test on them though the states are easy), ``share_models`` (default False: a compiled model is named after its simulation; True: after its hash alone, so simulations with the same model, free parameters and outputs share one build), ``priors`` (``[{"param", "ref", "sigma", "side", "kind"}]``: penalties on fitted parameters, log10 or linear, see :meth:`_parse_priors`), ``extra_times``
     (``{simulation: [t, ...]}``: output rows the loss reads that are not data times, such as a pre-dose
     baseline; AMICI's table has rows only at data times and these).
     """
 
     DEFAULTS = {"provider": "amici", "rtol": 1e-10, "atol": 1e-12, "max_steps": 2_000_000,
                 "rel_step": 1e-5, "cache_dir": None, "verbose": True, "seed": None,
-                "extra_times": None, "retry": None, "priors": None, "share_models": False, "prune_sensitivities": False}
+                "extra_times": None, "retry": None, "priors": None, "share_models": False, "prune_sensitivities": False,
+                "fsa_rtol": None, "fsa_atol": None}
 
     @classmethod
     def resolve(cls, optimizer_kwargs):
@@ -1046,7 +1047,9 @@ class AmiciGradient:
                 model_text=model_text, paths=paths, cache_dir=cache_dir, rtol=settings["rtol"],
                 atol=settings["atol"], max_steps=settings["max_steps"], verbose=settings["verbose"],
                 seed=settings["seed"], extra_times=(settings["extra_times"] or {}).get(name, ()), retry=settings["retry"],
-                share_models=settings["share_models"], prune=settings["prune_sensitivities"])
+                share_models=settings["share_models"], prune=settings["prune_sensitivities"],
+                fsa=(None if settings["fsa_rtol"] is None and settings["fsa_atol"] is None
+                     else (settings["fsa_rtol"], settings["fsa_atol"])))
         never = _never_reached(self.param_names, [sim.lost for sim in self.sims.values()])
         if never:
             raise AnalyticGradientError(

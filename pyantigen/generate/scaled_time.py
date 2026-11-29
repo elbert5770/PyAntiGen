@@ -40,7 +40,7 @@ Per segment the runner sets :meth:`ScaledModel.segment_constants`, sets the inpu
 states, integrates ``s`` from 0 to 1 and hands the final state and sensitivities
 to the next segment.
 
-Not covered: models with events (use the schedule for them), algebraic rules,
+Not covered: events that fire on the clock or have a delay (use the schedule for them; one that fires on the state is left to the solver), algebraic rules,
 and a ``time`` that appears inside a function definition.
 """
 import re
@@ -201,6 +201,27 @@ def _assignment_rule(model, variable, formula):
     r.setMath(_parse(formula))
 
 
+def _mentions_time(math):
+    """Whether an SBML math tree reads the clock (the ``time`` symbol)."""
+    if math is None:
+        return False
+    return re.search(r"\btime\b", libsbml.formulaToL3String(math)) is not None
+
+
+def _event_not_state_triggered(event):
+    """Why *event* cannot be left in the model, or ``None``: a state-triggered event (``U < 1e-8``) is invariant under the rewrite -- its trigger reads
+    states and parameters, not the clock, and what it assigns is a state or a parameter -- and AMICI fires it natively, with the jump in the sensitivities.
+    One that reads time (``time >= t``), has a delay or a priority, or assigns something computed from the clock is not."""
+    trigger = event.getTrigger()
+    if trigger is None or _mentions_time(trigger.getMath()):
+        return "fires on the clock"
+    if event.isSetDelay() or event.isSetPriority():
+        return "has a delay or a priority"
+    if any(_mentions_time(event.getEventAssignment(i).getMath()) for i in range(event.getNumEventAssignments())):
+        return "assigns from the clock"
+    return None
+
+
 # --- the rewrite ---------------------------------------------------------------------
 
 def scale_model(sbml, schedule):
@@ -209,10 +230,12 @@ def scale_model(sbml, schedule):
     model = doc.getModel()
     if model is None or doc.getNumErrors(libsbml.LIBSBML_SEV_FATAL):
         raise ScaledTimeError("cannot read the SBML model")
-    if model.getNumEvents():
-        raise ScaledTimeError(
-            f"the model still has {model.getNumEvents()} events: build it with "
-            "schedule.to_antimony(events=False) so the schedule alone drives it")
+    for i in range(model.getNumEvents()):
+        why = _event_not_state_triggered(model.getEvent(i))
+        if why:
+            raise ScaledTimeError(
+                f"the model still has an event that {why}: build it with schedule.to_antimony(events=False) so the schedule alone drives it "
+                "(only an event that fires on the state, with no delay and no mention of time, is left to the solver)")
     if any(model.getRule(i).isAlgebraic() for i in range(model.getNumRules())):
         raise ScaledTimeError("algebraic rules are not supported")
 
