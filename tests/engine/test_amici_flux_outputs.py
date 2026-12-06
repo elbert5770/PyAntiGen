@@ -57,7 +57,7 @@ def runner(tmp_path_factory):
     from pyantigen.engine.Scaled_amici import AmiciSegmentRunner, compile_model, concentration_outputs
     sbml, scaled = _scaled()
     module = compile_model(scaled, "flux_toy", tmp_path_factory.mktemp("amici_flux"), free=["kdec"],
-                           outputs=concentration_outputs(sbml, ["F", "G", "[A]"]))
+                           outputs=concentration_outputs(sbml, ["F", "G", "[A]", "J1"]))
     return AmiciSegmentRunner(scaled, InputSchedule({}), module, states=[])
 
 
@@ -72,3 +72,20 @@ def test_amici_outputs_that_read_fluxes_match_the_closed_form(runner):
     np.testing.assert_allclose(y[:, names.index("G")], 2 * flux + a, rtol=1e-7)
     # d/dk of F = k*A0*exp(-k t) is A0*exp(-k t)*(1 - k t)
     np.testing.assert_allclose(sy[:, names.index("F"), 0], A0 * np.exp(-K * t) * (1 - K * t), rtol=1e-6)
+
+
+def test_a_reaction_named_as_an_output_is_its_unscaled_rate_law(runner):
+    """``J1`` as an output column is the reaction's rate (not Delta times it, though the compiled model's rate law carries Delta), with its sensitivity."""
+    y, sy = runner.run_outputs({"kdec": K}, 0.0, 7.0, OBS, wrt=["kdec"])
+    i, t = list(runner.output_names).index("J1"), np.array(OBS)
+    np.testing.assert_allclose(y[:, i], K * A0 * np.exp(-K * t), rtol=1e-7)
+    np.testing.assert_allclose(sy[:, i, 0], A0 * np.exp(-K * t) * (1 - K * t), rtol=1e-6)
+
+
+def test_a_rate_law_that_reads_another_reaction_is_refused():
+    from pyantigen.engine.Scaled_amici import concentration_outputs
+    sbml = tellurium.loada("A = 1; kdec = 0.3\nJ1: A -> ; kdec*A\nJ2: A -> ; 2*J1").getSBML()
+    assert concentration_outputs(sbml, ["J1"])["J1"].replace(" ", "") == "kdec*A"
+    with pytest.raises(ValueError):
+        concentration_outputs(sbml, ["J2"])
+

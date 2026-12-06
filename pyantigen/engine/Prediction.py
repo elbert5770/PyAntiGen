@@ -31,6 +31,10 @@ An optional ``Modules/Predict_hooks.py`` of the project may define, every name o
     before_plot(band_path)           before the plot stage simulates
 
 Lists in options use ':' or ';' because a ',' is split by the job systems that pass options through an environment list.
+
+``--predict exact`` is a different command: the exact prediction profile likelihood of the targets the project declares (``exact_targets(problem)`` in the same hooks module), run inside the
+AMICI profile stage (``--optimize PROBLEM --backend amici --diagnostics PROFILE_ONLY``) with ``--predict-stage audit|solve``. ``check_arguments`` validates it and hands its options to the stage
+through the environment; the work is in ``Prediction_exact``.
 """
 import importlib
 import json
@@ -43,6 +47,7 @@ from pyantigen.engine import Prediction_ensemble as PE
 from pyantigen.engine import Prediction_record as PRec
 
 STAGES = ("members", "run", "band", "plot", "fdmembers", "delta", "opensides")
+EXACT_STAGES = ("audit", "solve")      # --predict exact: they run inside the AMICI profile stage (Prediction_exact); 'collect' is file-only: python -m pyantigen.engine.Prediction_exact collect DIR
 OFFCENTER_TOL = 1e-6     # a drawn line further than this (as a share of the optimum curve's range) from the band's optimum is reported
 TREE_LINKS = ("antimony_models", "antimony_modules", "data", "generated", "pyantigen_settings.json")     # what a private results tree shares with the project's
 TREE_DIRS = ("results", "SBML_models", "compiled_models")                                                 # what it has of its own
@@ -50,11 +55,12 @@ TREE_DIRS = ("results", "SBML_models", "compiled_models")                       
 
 def add_arguments(parser):
     """Add ``--predict`` and its options to a project's ``Model_run.py`` parser."""
-    parser.add_argument("--predict", choices=["none", "ensemble"], default="none",
+    parser.add_argument("--predict", choices=["none", "ensemble", "exact"], default="none",
                         help="Prediction bands from a stored profile (default none). 'ensemble': the profile ensemble, see --predict-stage. "
-                             "(An exact prediction profile likelihood, 'exact', is not implemented.)")
+                             "'exact': the exact prediction profile likelihood of the targets the project declares, with --optimize --backend amici --diagnostics PROFILE_ONLY, "
+                             "see --predict-stage audit|solve and docs/PREDICTION.md.")
     g = parser.add_argument_group("--predict ensemble")
-    g.add_argument("--predict-stage", choices=STAGES, help="which stage of the ensemble (required with --predict ensemble)")
+    g.add_argument("--predict-stage", choices=STAGES + EXACT_STAGES, help="which stage (required with --predict ensemble or exact)")
     g.add_argument("--predict-store", help="members, fdmembers: the profile store folder (holds meta.json)")
     g.add_argument("--predict-members", help="run, opensides: the members file written by 'members'")
     g.add_argument("--predict-out", help="members, fdmembers: the file written; run, band, opensides: the folder of member files; delta: the delta band file")
@@ -69,11 +75,20 @@ def add_arguments(parser):
     g.add_argument("--predict-delta", type=float, default=0.01, help="fdmembers, delta: the finite-difference step in optimizer space")
     g.add_argument("--predict-fd-dir", help="delta: the folder of the finite-difference members' files")
     g.add_argument("--predict-fim", help="delta: <store>/fim/fim.npz")
+    x = parser.add_argument_group("--predict exact")
+    x.add_argument("--predict-target", help="solve: the name of the target (a name the project's exact_targets returns); audit: only the targets whose name starts with it")
+    x.add_argument("--predict-side", choices=["up", "down"], default="up", help="solve: the side of the interval to find (default up)")
+    x.add_argument("--predict-method", choices=["auto", "seeded", "walk"], default="auto", help="solve: 'seeded' starts from the ensemble's extreme member (--predict-members, --predict-out), "
+                   "'walk' from the optimum by doubling steps; auto (default) is seeded when --predict-members is given")
+    x.add_argument("--predict-exact-dir", help="audit, solve: the folder the results are written to (default results/predict_exact/<problem>)")
+    x.add_argument("--predict-audit-step", type=float, default=0.01, help="audit: the finite-difference step of check V2 in optimizer space (decades for a log10 parameter)")
     return parser
 
 
 def check_arguments(args, parser, simulate_keys=None):
     """Argument errors for ``--predict ensemble`` as ``parser.error`` messages (the caller passes its parser)."""
+    if args.predict == "exact":
+        return _check_exact(args, parser)
     if args.predict != "ensemble":
         return
     if not args.predict_stage:
@@ -88,6 +103,31 @@ def check_arguments(args, parser, simulate_keys=None):
         parser.error("--predict ensemble does not run with --optimize")
     if getattr(args, "backend", None) == "amici":
         parser.error("--predict ensemble simulates on RoadRunner, the solver the figures are drawn with; --backend amici does not apply")
+
+
+def _check_exact(args, parser):
+    """Argument errors for ``--predict exact``, and the options the AMICI profile stage reads (``Prediction_exact``) put in the environment: the stage is a profile stage that runs the
+    exact PPL instead of the walk, so it needs the profile command's own flags and the profile's fixed sigma floors."""
+    if args.predict_stage not in EXACT_STAGES:
+        parser.error("--predict exact needs --predict-stage " + "|".join(EXACT_STAGES) + " (the table of the results is python -m pyantigen.engine.Prediction_exact collect DIR)")
+    if not args.optimize or getattr(args, "backend", None) != "amici":
+        parser.error("--predict exact runs inside the AMICI profile stage: give --optimize PROBLEM --backend amici --diagnostics PROFILE_ONLY")
+    if "PROFILE" not in (getattr(args, "diagnostics", "") or "").upper():
+        parser.error("--predict exact needs a profile diagnostics preset (--diagnostics PROFILE_ONLY)")
+    if args.predict_stage == "solve" and not args.predict_target:
+        parser.error("--predict-stage solve needs --predict-target")
+    if args.predict_method == "seeded" and not (args.predict_members and args.predict_out):
+        parser.error("--predict-method seeded needs --predict-members and --predict-out (the ensemble's members file and the folder of its member files)")
+    import pyantigen.engine.Prediction_exact as PX
+    os.environ[PX.ENV_OPTIONS] = json.dumps({
+        "stage": args.predict_stage, "problem": args.optimize, "target": args.predict_target, "side": args.predict_side,
+        "method": None if args.predict_method == "auto" else args.predict_method,
+        "members": os.path.abspath(args.predict_members) if args.predict_members else None, "files": os.path.abspath(args.predict_out) if args.predict_out else None,
+        "level": args.predict_level, "exact_dir": os.path.abspath(args.predict_exact_dir) if args.predict_exact_dir else None, "audit_step": args.predict_audit_step})
+    os.environ["PYANTIGEN_PREDICT_EXACT_ACTIVE"] = "1"
+    os.environ.setdefault("PYANTIGEN_SIGMA_FLOOR", "fixed")       # the AMICI profile's residual form needs every sigma known
+    os.environ.setdefault("PYANTIGEN_SKIP_WALD", "1")
+    os.environ.setdefault("PYANTIGEN_PROFILE_STORE_TAG", PX.DEFAULT_TAG)    # the exact PPL's own store: it never writes into the profile's
 
 
 def project_hooks():
