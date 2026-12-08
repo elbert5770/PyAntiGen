@@ -18,6 +18,7 @@ module imports it only when a runner is built.
 """
 import json
 import os
+import re
 import types
 
 import numpy as np
@@ -51,8 +52,10 @@ def concentration_outputs(sbml, columns):
 
     ``[S]`` is the concentration of species S: ``S / compartment`` when the species is
     in amount units (``hasOnlySubstanceUnits``, which is what AMICI's state holds),
-    ``S`` otherwise. Any other column (an assigned variable, a parameter, a state)
-    is its own formula. ``time`` is not an output; it is the observation time.
+    ``S`` otherwise. A reaction id is that reaction's rate law as the source model
+    writes it (the unscaled flux, amount per unit time, as RoadRunner reports it).
+    Any other column (an assigned variable, a parameter, a state) is its own
+    formula. ``time`` is not an output; it is the observation time.
     """
     import libsbml
     model = libsbml.readSBMLFromString(sbml).getModel()
@@ -67,8 +70,25 @@ def concentration_outputs(sbml, columns):
             out[col] = (f"{sp.getId()} / {sp.getCompartment()}" if sp.getHasOnlySubstanceUnits()
                         else sp.getId())
         else:
-            out[col] = col
+            reaction = model.getReaction(col)
+            out[col] = col if reaction is None else _rate_formula(model, reaction)
     return out
+
+
+def _rate_formula(model, reaction):
+    """The text of *reaction*'s rate law, for use as an output formula. The source model's law, so not multiplied by ``sched_Delta``; a law that cannot stand alone is refused."""
+    import libsbml
+    law = reaction.getKineticLaw()
+    if law is None or not law.isSetMath():
+        raise ValueError(f"{reaction.getId()}: the reaction has no rate law")
+    if law.getNumParameters() or law.getNumLocalParameters():
+        raise ValueError(f"{reaction.getId()}: a rate law with local parameters cannot be an output")
+    text = libsbml.formulaToL3String(law.getMath())
+    names = set(re.findall(r"(?<![A-Za-z0-9_.])[A-Za-z_][A-Za-z0-9_]*", text))
+    others = sorted(n for n in names if n == "time" or model.getReaction(n) is not None)
+    if others:
+        raise ValueError(f"{reaction.getId()}: a rate law that reads {', '.join(others)} cannot be an output")
+    return text
 
 
 def compile_model(scaled, name, output_dir, free=None, outputs=None, verbose=False):

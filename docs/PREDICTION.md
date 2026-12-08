@@ -7,8 +7,8 @@ without a new optimization: every point of a stored profile already carries the 
 Model_run.py --simulate KEY --predict ensemble --predict-stage <stage> ...
 ```
 
-`--predict` is `none` by default and changes nothing then. `--predict exact` (a prediction profile likelihood that re-optimizes with the prediction held
-at each value) is reserved and not implemented.
+`--predict` is `none` by default and changes nothing then. `--predict exact` (the exact prediction profile likelihood, which re-optimizes with the prediction held
+at each value) finds the endpoints the ensemble approximates; see [the exact PPL](#the-exact-prediction-profile-likelihood---predict-exact) at the end.
 
 ## Method
 
@@ -129,3 +129,93 @@ python Model_run.py --simulate KEY --predict ensemble --predict-stage run \
 ```
 
 Time per member is one `--simulate`; measure one with `--predict-only 0` before sizing the array.
+
+## The exact prediction profile likelihood: `--predict exact`
+
+The ensemble is an inner approximation: its members are feasible points, so their predictions lie inside the exact 95% interval, and the interval can only be wider. `--predict exact`
+finds the interval's endpoints. For a model output z = g(theta) at one time it solves the constrained fit min NLL(theta) subject to g(theta) = z at a few z and finds where dnll crosses
+1.9207. It runs per target and per side, on one CPU, inside the AMICI profile stage (the model, the fit cache, the frozen sigma floors and the anchor are the profile's), and writes
+`exact_<target>_<side>.json` as each solve finishes.
+
+```
+Model_run.py --optimize PROBLEM --backend amici --diagnostics PROFILE_ONLY \
+    --predict exact --predict-stage solve --predict-target NAME --predict-side up \
+    --predict-members members.json --predict-out member_files --predict-exact-dir DIR
+```
+
+| Stage | Needs | What it does |
+|---|---|---|
+| `audit` | `--predict-out` (optional) | checks before any solve: V4 (the extra output rows do not change the objective), V3 (g against member 0's recorded line), V2 (the analytic dg/dx against central differences, `--predict-audit-step`); `--predict-target PREFIX` limits it to the targets whose name starts so |
+| `solve` | `--predict-target`, `--predict-side` | one side of one target; `--predict-members` and `--predict-out` (the ensemble's members file and member files) make it the seeded path |
+| `collect` | `python -m pyantigen.engine.Prediction_exact collect DIR` | the table of every finished side (`exact_table.json`, `.csv`); needs no model |
+
+### Targets
+
+The project declares them in `Modules/Predict_hooks.py`:
+
+```python
+def exact_targets(problem):
+    return [{"name": "isf_25h", "replicate": "Gadobutrol_Eide", "func": "peaknorm", "columns": ["[Gadobutrol_BrainISF]"], "times_h": [t_star],
+             "peak_rows": "data", "positive": True, "figure_key": "M5.2", "plot_t": 25.345}]
+```
+
+`func` is `"column"` (the first column at the row), `"ratio"` (the first over the second, the second floored at 1e-10), `"peaknorm"` (the column at the first row over its maximum at the replicate's data
+times, `"peak_rows": "data"`), or a callable `h(table, target) -> float` of a `SimTable` whose row i is `times_h[i]`. dg/dtable is taken by central differences in column space and contracted with the AMICI
+sensitivities, so any smooth function of the columns works. `positive` makes u = log g the constrained quantity. `figure_key` and `plot_t` name the ensemble line (a key of the member files) and its time, in the
+figure's own units: the member's g is read there.
+
+**Reaction rates and arms outside the fit.** A column may name a reaction: its value is the reaction's rate law as the model writes it (amount per hour, as RoadRunner reports it). A target may also read
+an arm the fit does not score, such as a figure's own run, declared in the same hooks module:
+
+```python
+def exact_simulations(problem):
+    return {"SILK_pos_nolabel": EXPERIMENT_FIGURE.replicates["SILK_pos_nolabel"]}
+```
+
+Either case is integrated as a *side simulation*: a second AMICI model of that arm with the targets' columns as outputs, built with the fit's solver settings and not part of the objective, so the fit's own
+compiled models, objective and anchor are unchanged. It costs one more integration per evaluation for each side simulation a target reads, and a compile the first time. The compiled outputs are the
+union over all the project's targets of that arm, so the audit and every side use one model (run the audit first: it compiles). Rate laws with local parameters, or that read `time` or another reaction,
+are refused.
+
+A quantity of several replicates, such as a drug arm minus its vehicle, names `replicates` = {name: times_h} in place of `replicate` and `times_h`. Its `func` is a callable
+`h(tables, target) -> float`, where `tables[name]` is that replicate's `SimTable` with row i at `times_h[i]`; `columns` are the columns it reads, the same in every replicate:
+
+```python
+def drug_minus_vehicle(tables, tg):
+    pct = lambda t: 100.0 * t[tg["columns"][0]][0] / t[tg["columns"][0]][1]      # row 1 is the baseline
+    return float(pct(tables["drug"]) - pct(tables["vehicle"]))
+
+{"name": "delta_9h", "replicates": {"drug": [t, t_base], "vehicle": [t, t_base]}, "func": drug_minus_vehicle, "columns": ["[AB40_SP3]"], "positive": False}
+```
+
+A function of the columns can have kinks (the maximum over the data rows switches rows); the gradient then jumps there, and a finite-difference check straddling the kink disagrees by about the size of the jump. The
+audit's smaller step shows whether a mismatch is a kink or an error.
+
+### How a point is solved, and how the crossing is found
+
+- **Penalty.** One pseudo-residual (u - u_target) / sigma_p is appended to the engine's residuals and Jacobian; sigma_p = rho w with one stage rho = 1e-2, w the delta-method standard error of u (floored at a quarter of
+  the ensemble's extent where g is not differentiable, e.g. a tie of the normalization's maximum at the optimum: the delta sd is then about 1e-12); the engine's
+  bounded LM solves it. The multiplier lam_u = d dnll / d u is the least-squares fit of the data gradient to du. Convergence is the Newton decrement only (1e-4 nats): the penalty makes the projected gradient a poor test. A solve reports the attained (u, dnll), a true point of the profile, and `dnll_at_target`, which adds
+  the multiplier's correction to the target, lam_u (u_target - u). One stage, not two: the former second stage (rho 1e-3) changed the data dnll by about 2e-4 nats, below the bracket's 2e-3 closing tolerance, and
+  cost a third of a solve (an AMICI evaluation is the unit of cost; the silk model took about 160 s).
+- **Floor stall.** A solve that ends with "no model decrease available" at a predicted decrease of at most 1e-8 nats and a constraint error `|u - ut| / w <= 1e-3` is at the integration noise and counts as usable
+  (`floor_stall` in its record). `multiplier_check` in the result compares each dnll change with the trapezoid of the multipliers between solved points, the test that such a point is on the profile.
+- **Seeded.** With the ensemble, the extreme member on the side is the inside end of the bracket and the warm start. The first target is 10% of the ensemble's extent (its distance from the optimum in u) beyond it, not a
+  step from the delta method: the delta and ensemble edges can be close or cross. Then a Newton step on each solved multiplier, 1.25 (level - dnll) / lam, kept within half the ensemble's extent, then Hermite refinement of
+  the bracket. A solved end within 2e-3 nats of the level closes it. The member's own dnll is only an upper bound of the profile at its g and is never used for a step.
+- **Walk** (`--predict-method walk`, or no ensemble): from the optimum by doubling steps from 1.96 w. Slower, and a step that overshoots can fail; no members are needed.
+- **A solve that fails far** (dnll more than twice the level, or no value) is not retried: the next target is bisected back between the last usable point and the failed one. A side is `stuck` when they are within
+  0.05 w.
+- **Resume.** A side's solves are written as they finish; a relaunch (a preempted ckpt job) rebuilds the bracket from them and runs only what is missing. Only whole solves are kept: a preemption loses the solve in progress.
+
+### What it certifies
+
+The inside end is a proof: a feasible point lies inside. The outside end is as good as the optimizer: a solve that stalls above the constrained minimum gives an upper bound on the profile, so it can look outside when it is
+not. The multiplier check and restarts from other members are the practical safeguards. `contains_ensemble` in the result is the check that the exact endpoint is not inside the ensemble's edge; if it is, the two
+evaluations (AMICI here, the members' solver) disagree and the endpoint is not a result. The interval is pointwise, conditional on the model structure and on the frozen sigma floors, and is for the model curve.
+
+### Store and cost
+
+The store is the profile's with a tag (`PYANTIGEN_PROFILE_STORE_TAG`, default `exact` here): it takes the untagged store's `floors.pkl` (it refuses to calibrate new ones, which would be another likelihood) and anchors on the
+optimum of the fit it was started from; the profile's own store is never written. One AMICI evaluation of a large model is minutes; a side took 1 to 4 hours on one CPU in the Esguerra silk model (18 parameters, about 3 min per
+evaluation), 2 or 3 solves per side with the seeded path.

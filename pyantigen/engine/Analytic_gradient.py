@@ -797,7 +797,7 @@ class _SimGradient:
 
     def __init__(self, name, replicate, model, models, groups, replicates, param_names, probes, *,
                  model_text, paths, cache_dir, rtol, atol, max_steps, verbose, seed=None, extra_times=(), retry=None,
-                 share_models=False, prune=False, fsa=None):
+                 share_models=False, prune=False, fsa=None, reaction_outputs=False):
         from pyantigen.engine.Optimize import OptRoadRunnerProxy, remember_parameter_baseline
         from pyantigen.engine.Scaled_amici import (AmiciSegmentRunner, _plain_parameters,
                                                    compile_model, concentration_outputs)
@@ -848,7 +848,7 @@ class _SimGradient:
 
         columns = [c for c in replicate["Observed_species"](r) if c != "time"]
         columns = list(dict.fromkeys(columns))
-        usable, dropped = self._usable_columns(r, sbml, columns)
+        usable, dropped = self._usable_columns(r, sbml, columns, reaction_outputs)
         self.columns = ["time"] + usable
         self.dropped = dropped
         self._reaches = None                    # the free parameters that can reach this simulation's loss (set below when pruning)
@@ -885,11 +885,13 @@ class _SimGradient:
         self.seed = {str(k): float(v) for k, v in (seed or {}).items()}
 
     @staticmethod
-    def _usable_columns(r, sbml, columns):
+    def _usable_columns(r, sbml, columns, reaction_outputs=False):
         import libsbml
         model = libsbml.readSBMLFromString(sbml).getModel()
         ids = ({s.getId() for s in model.getListOfSpecies()} | {p.getId() for p in model.getListOfParameters()}
                | {c.getId() for c in model.getListOfCompartments()})
+        if reaction_outputs:        # opt in: a fit's columns that name reactions stay dropped, so its compiled models are unchanged
+            ids |= {x.getId() for x in model.getListOfReactions()}
         usable, dropped = [], []
         for c in columns:
             base = c[1:-1] if c.startswith("[") and c.endswith("]") else c
@@ -1040,6 +1042,7 @@ class AmiciGradient:
             (paths or {}).get("plot_path") or tempfile.gettempdir(), "amici_models")
         os.makedirs(cache_dir, exist_ok=True)
         probes = self._probe_points(x0_lin, bounds_lin)
+        self.probes, self.cache_dir, self.model_text, self.paths = probes, cache_dir, model_text, paths
         self.sims = {}
         for name, rep in replicates.items():
             self.sims[name] = _SimGradient(
@@ -1048,8 +1051,7 @@ class AmiciGradient:
                 atol=settings["atol"], max_steps=settings["max_steps"], verbose=settings["verbose"],
                 seed=settings["seed"], extra_times=(settings["extra_times"] or {}).get(name, ()), retry=settings["retry"],
                 share_models=settings["share_models"], prune=settings["prune_sensitivities"],
-                fsa=(None if settings["fsa_rtol"] is None and settings["fsa_atol"] is None
-                     else (settings["fsa_rtol"], settings["fsa_atol"])))
+                fsa=self._fsa_tolerances(settings))
         never = _never_reached(self.param_names, [sim.lost for sim in self.sims.values()])
         if never:
             raise AnalyticGradientError(
@@ -1059,6 +1061,25 @@ class AmiciGradient:
         self.n_calls = 0
         self.priors = self._parse_priors(settings.get("priors"), self.param_names)
         self.last_prior_nll = 0.0
+
+    @staticmethod
+    def _fsa_tolerances(settings):
+        """``(fsa_rtol, fsa_atol)`` of the settings, or None when neither is given."""
+        pair = (settings["fsa_rtol"], settings["fsa_atol"])
+        return None if pair == (None, None) else pair
+
+    def side_simulation(self, name, replicate, model, columns):
+        """A simulation outside the objective whose outputs are *columns*, reaction ids included (their unscaled rates): compiled and integrated like the objective's own, with the same
+        solver settings, and not added to :attr:`sims`. *model* is the arm's ``{"r", "events", "df_dict", ...}`` as the fit builds it."""
+        rep = dict(replicate)
+        rep["Observed_species"] = lambda r, _columns=tuple(columns): ["time", *_columns]
+        s = self.settings
+        sim = _SimGradient(name, rep, model, {**self.models, name: model}, self.groups, {**self.replicates, name: rep}, self.param_names, self.probes,
+                           model_text=self.model_text, paths=self.paths, cache_dir=self.cache_dir, rtol=s["rtol"], atol=s["atol"], max_steps=s["max_steps"],
+                           verbose=s["verbose"], seed=s["seed"], retry=s["retry"], fsa=self._fsa_tolerances(s), reaction_outputs=True)
+        if sim.dropped:
+            raise AnalyticGradientError(f"{name}: {sim.dropped} are not species, parameters, compartments or reactions of the model")
+        return sim
 
     @staticmethod
     def _parse_priors(priors, param_names):

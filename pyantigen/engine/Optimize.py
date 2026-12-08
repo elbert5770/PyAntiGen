@@ -6452,6 +6452,15 @@ def _run_amici_profile_stage(res_x, param_names, bounds, scales, optimizer_kwarg
         kw.setdefault("analytic_gradient", True)
         provider = build_gradient(kw, models=models, replicates=replicates, groups=groups, param_names=param_names,
                                   scales=scales, x0_lin=x0_lin, bounds_lin=bounds_lin, model_text=model_text, paths=paths)
+    if os.environ.get("PYANTIGEN_PREDICT_EXACT_ACTIVE"):
+        # --predict exact: the exact prediction profile likelihood (Prediction_exact) takes the place of the walk, on the profile's anchor and frozen floors
+        if provider is None:
+            raise RuntimeError("--predict exact evaluates the model: it cannot run with the profile mode 'collect'")
+        from pyantigen.engine import Prediction_exact as PX
+        PX.run_in_profile_stage(provider, param_names, bounds, scales, res_x, store_dir, fit_method=fit_method, log=lambda m: print(m, flush=True))
+        print("\n[exact] stage finished; no profile side is walked under --predict exact.", flush=True)
+        import sys as _sys
+        _sys.exit(0)
     print(f"[profile] mode {mode}" + (f", pins {list(settings.pins)}" if mode == "pins" else ""))
     out = PA.run(provider, param_names, bounds, scales, res_x, store_dir, side=side, recheck=recheck, budget=budget,
                  settings=settings, mode=mode, fit_method=fit_method, log=lambda m: print(m, flush=True))
