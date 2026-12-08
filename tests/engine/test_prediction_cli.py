@@ -57,7 +57,7 @@ def project(tmp_path_factory):
                 x[k] += sgn * dx
                 st.append("profile", PointRecord(param=n, x_fixed=x[k], nll=dn, dnll=dn, verdict="converged", param_idx=k, x=x, source="walk"))
     np.savez(store / "fim" / "fim.npz", cov=np.diag([0.01, 0.02]), names=np.array(NAMES))
-    return {"dir": folder, "store": store, "work": base, "env": {**env, "PYTHONPATH": f"{ROOT}:{folder}"}}
+    return {"dir": folder, "store": store, "work": base, "env": {**env, "PYTHONPATH": f"{ROOT}{os.pathsep}{folder}"}}
 
 
 def model_run(project, *argv, check=True):
