@@ -9,7 +9,7 @@ The stages, in the order they are run. Options carry the prefix ``--predict-`` s
                 a member whose file exists is skipped, so a requeued task continues
     band        --predict-out <dir> --predict-band band.npz
                 the envelope over the members' lines, with the growth of the band as members are added; also <band>.notes.json (annotation ranges)
-    plot        --simulate KEY --predict-band band.npz [--predict-note TEXT] [--predict-edges M0:M1|all] [--predict-tree NAME]
+    plot        --simulate KEY --predict-band band.npz [--predict-note TEXT|none] [--predict-edges M0:M1|all] [--predict-tree NAME]
                 simulate KEY once and draw the bands behind the lines of its plot function (in a private results tree)
     fdmembers   --predict-store <profile store> --predict-out fd_members.json [--predict-delta 0.01]
     delta       --predict-fd-dir <dir of the fd members' files> --predict-fim <store>/fim/fim.npz --predict-band band.npz [--predict-out delta.npz]
@@ -70,7 +70,7 @@ def add_arguments(parser):
     g.add_argument("--predict-only", default="", help="run: only these member ids, ':' separated (a trial)")
     g.add_argument("--predict-level", type=float, default=PE.LEVEL, help="members: the dnll level (default chi2(1, 0.95)/2 = 1.9207)")
     g.add_argument("--predict-tree", default="predict", help="run, plot: name of the ensemble's folder under <results>/predict/; the run tasks use <name>/task_<N>, the plot <name>/plot (a name containing / is used as given for the plot)")
-    g.add_argument("--predict-note", default="", help="plot: the footnote under the figure")
+    g.add_argument("--predict-note", default="", help="plot: the footnote under the figure (default: the ensemble's sentence; 'none': no footnote, so the figure keeps its own size)")
     g.add_argument("--predict-edges", default="", help="plot: axes prefixes (M0:M1) whose bands also get two very thin edge lines (white on a dark curve, black on a light one); 'all' gives every band two white edge lines")
     g.add_argument("--predict-delta", type=float, default=0.01, help="fdmembers, delta: the finite-difference step in optimizer space")
     g.add_argument("--predict-fd-dir", help="delta: the folder of the finite-difference members' files")
@@ -242,10 +242,21 @@ def stage_band(a, hooks=None):
     _call(hooks, "after_band", by_id, a.predict_band)
 
 
+DEFAULT_PLOT_NOTE = "Shaded: pointwise 95% band from the profile likelihood (parameter sets of the stored profile with dnll <= 1.92; bands narrower than the line are hidden by it)"
+
+
+def plot_note(text):
+    """The footnote of the plot stage: *text*, the ensemble's default when it is empty, none at all (``None``, so the figure keeps its own size) when it is ``none``."""
+    text = (text or "").strip()
+    if text.lower() == "none":
+        return None
+    return text or DEFAULT_PLOT_NOTE
+
+
 def stage_plot(a, experiment_dict, run_settings, hooks):
     from pyantigen.engine.Model_simulate import setup_simulation
     band = PE.read_band(a.predict_band)
-    note = a.predict_note or "Shaded: pointwise 95% band from the profile likelihood (parameter sets of the stored profile with dnll <= 1.92; bands narrower than the line are hidden by it)"
+    note = plot_note(a.predict_note)
     root = private_tree(run_settings["REPO_ROOT"], tree_name(a.predict_tree, "plot"))
     _call(hooks, "prepare_tree", root, "plot")
     _call(hooks, "before_plot", a.predict_band)

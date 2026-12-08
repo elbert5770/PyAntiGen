@@ -174,3 +174,10 @@ def test_the_private_trees_of_one_ensemble_are_grouped_in_one_folder():
     assert tree_name("silk", "run", 3) == "silk/task_3"
     assert tree_name("silk", "plot") == "silk/plot"
     assert tree_name("silk/plot_edges", "plot") == "silk/plot_edges"
+
+
+def test_plot_note_default_custom_and_none():
+    from pyantigen.engine.Prediction import DEFAULT_PLOT_NOTE, plot_note
+    assert plot_note("") == DEFAULT_PLOT_NOTE and plot_note(None) == DEFAULT_PLOT_NOTE
+    assert plot_note("exact bands") == "exact bands"
+    assert plot_note("none") is None and plot_note(" None ") is None
