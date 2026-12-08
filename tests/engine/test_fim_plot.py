@@ -86,3 +86,56 @@ def test_the_stage_figure_is_named_like_the_profile_plots_and_never_stops_the_st
     assert os.path.dirname(out) == str(results)
     missing = FP.save_for_stage(str(tmp_path / "nothing"), str(results), "Model", "Tag", log=logs.append)
     assert missing is None and any("does not exist" in m for m in logs)
+
+
+def _capture_figure(monkeypatch):
+    """The figure draw() makes, kept open so its geometry can be read (draw() closes it before returning)."""
+    import matplotlib.pyplot as plt
+    kept = []
+    real_close = plt.close
+    monkeypatch.setattr(plt, "close", lambda fig=None: kept.append(fig) if fig is not None and not kept else None)
+    return kept, real_close
+
+
+def test_the_title_of_panel_c_does_not_cover_the_last_row_of_panel_b(tmp_path, monkeypatch):
+    """With few parameters the figure is short; a fixed small gap between the panels used to put C's title over B's last row."""
+    kept, real_close = _capture_figure(monkeypatch)
+    names, scales = ["a", "b", "c", "d"], ["log10"] * 4
+    F = np.diag([50.0, 40.0, 30.0, 20.0]) + 5.0
+    FP.draw(str(tmp_path / "f.png"), "t", names, scales, np.zeros(4), F, None)
+    fig = kept[0]
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    axB, axC = [a for a in fig.axes if a.get_title(loc="left").startswith(("B", "C"))]
+    title_c = axC._left_title.get_window_extent(renderer)
+    assert title_c.y1 <= axB.get_window_extent(renderer).y0 + 0.5        # C's title lies wholly below panel B
+    real_close(fig)
+
+
+def test_the_colorbar_sits_next_to_panel_b_not_half_a_panel_away(tmp_path, monkeypatch):
+    kept, real_close = _capture_figure(monkeypatch)
+    names, scales = ["a", "b", "c"], ["lin"] * 3
+    FP.draw(str(tmp_path / "f.png"), "t", names, scales, np.zeros(3), np.diag([50.0, 40.0, 30.0]) + 5.0, None)
+    fig = kept[0]
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    axB = next(a for a in fig.axes if a.get_title(loc="left").startswith("B"))
+    cbar = axB.child_axes[0]                                 # an inset axes: not in fig.axes
+    gap = cbar.get_window_extent(renderer).x0 - axB.get_window_extent(renderer).x1
+    assert gap < 0.35 * axB.get_window_extent(renderer).width
+    real_close(fig)
+
+
+def test_a_singular_information_matrix_draws_without_huge_correlation_labels(tmp_path, monkeypatch):
+    """A parameter with no information: its correlations are blank, not 1e281 printed with 280 digits."""
+    kept, real_close = _capture_figure(monkeypatch)
+    names, scales = ["a", "b", "dead"], ["lin"] * 3
+    rng = np.random.default_rng(4)
+    J = np.column_stack([rng.normal(size=20) * 7, rng.normal(size=20) * 6, 1e-17 * rng.normal(size=20)])
+    F = J.T @ J                                                  # the third column is rounding noise, like AMICI's zero sensitivity
+    FP.draw(str(tmp_path / "f.png"), "t", names, scales, np.zeros(3), F, None)
+    fig = kept[0]
+    fig.canvas.draw()
+    texts = [t.get_text() for ax in fig.axes for t in ax.texts]
+    assert all(len(t) < 20 for t in texts), [t[:30] for t in texts if len(t) >= 20]
+    real_close(fig)

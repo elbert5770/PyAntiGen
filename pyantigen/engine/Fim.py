@@ -15,6 +15,23 @@ import numpy as np
 Z95 = 1.959964
 
 
+def correlation_matrix(cov, se, rel_tol=1e-9):
+    """Correlation matrix of a covariance, with the standard errors *se* from its diagonal.
+
+    A parameter the data cannot see (``se`` zero, or below *rel_tol* of the largest) has no correlation: its
+    pseudo-inverse row is rounding noise, and dividing that by a floored standard deviation used to give values of
+    order 1e281. Its row and column are NaN; every other entry is clipped to [-1, 1] against rounding.
+    """
+    cov = np.asarray(cov, float)
+    se = np.asarray(se, float)
+    dead = se <= rel_tol * max(float(se.max(initial=0.0)), 1e-300)
+    sd = np.where(dead, 1.0, se)
+    corr = cov / np.outer(sd, sd)
+    corr[dead, :] = np.nan
+    corr[:, dead] = np.nan
+    return np.clip(corr, -1.0, 1.0)
+
+
 def fim_report(J, names, scales, x, tol=1e-4, n_weak=3, n_load=4):
     """The Fisher information report as a dict of arrays and lists (JSON-friendly except ``F``, ``cov``, ``corr``)."""
     J = np.asarray(J, float)
@@ -27,7 +44,7 @@ def fim_report(J, names, scales, x, tol=1e-4, n_weak=3, n_load=4):
     ws = np.linalg.eigvalsh(0.5 * (Fs + Fs.T))
     cov = np.linalg.pinv(F)
     se = np.sqrt(np.maximum(np.diag(cov), 0.0))
-    corr = cov / np.outer(np.maximum(se, 1e-300), np.maximum(se, 1e-300))
+    corr = correlation_matrix(cov, se)
     lin = np.array([10.0 ** v if s == "log10" else v for v, s in zip(x, scales)])
     lo = np.array([10.0 ** (v - Z95 * e) if s == "log10" else v - Z95 * e for v, e, s in zip(x, se, scales)])
     hi = np.array([10.0 ** (v + Z95 * e) if s == "log10" else v + Z95 * e for v, e, s in zip(x, se, scales)])

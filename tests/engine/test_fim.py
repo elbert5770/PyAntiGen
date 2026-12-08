@@ -47,3 +47,22 @@ def test_fim_mode_writes_the_report_and_walks_nothing(tmp_path):
 
 def test_the_mode_is_accepted_from_the_environment():
     assert PA.settings_from_env({PA.MODE_ENV: "fim"})[0] == "fim"
+
+
+def test_correlations_stay_in_range_and_a_parameter_with_no_information_has_none():
+    """A zero Jacobian column (a parameter the data cannot see) used to give correlations of order 1e281 from dividing
+    rounding noise in the pseudo-inverse by a floored standard deviation."""
+    rng = np.random.default_rng(3)
+    J = np.column_stack([rng.normal(size=20), rng.normal(size=20), np.zeros(20), rng.normal(size=20)])
+    rep = Fim.fim_report(J, ["a", "b", "dead", "c"], ["lin"] * 4, np.zeros(4))
+    corr = rep["corr"]
+    assert rep["rank"] == 3
+    assert np.isnan(corr[2, :]).all() and np.isnan(corr[:, 2]).all()           # undefined, not huge
+    live = [0, 1, 3]
+    sub = corr[np.ix_(live, live)]
+    assert np.isfinite(sub).all() and np.abs(sub).max() <= 1.0 + 1e-12
+    assert np.allclose(np.diag(sub), 1.0)
+    # for a well-posed problem it is the ordinary correlation matrix of the Cramer-Rao covariance
+    ok = Fim.fim_report(J[:, live], ["a", "b", "c"], ["lin"] * 3, np.zeros(3))
+    cov = np.linalg.inv(J[:, live].T @ J[:, live])
+    assert np.allclose(ok["corr"], cov / np.sqrt(np.outer(np.diag(cov), np.diag(cov))))

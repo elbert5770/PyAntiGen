@@ -30,6 +30,8 @@ import os
 
 import numpy as np
 
+from pyantigen.engine.Fim import correlation_matrix
+
 THRESHOLD = 1.9207
 # The reference palette (light surface): categorical slots 1 and 2, the diverging pair with its gray midpoint, the ink and chrome.
 BLUE, ORANGE, RED = "#2a78d6", "#eb6834", "#e34948"
@@ -112,8 +114,8 @@ def draw(path, title, names, scales, x, F, prof=None, k=3, thr=THRESHOLD, show=0
     n = len(names)
     cov = np.linalg.pinv(np.asarray(F, float))
     se = np.sqrt(np.maximum(np.diag(cov), 0.0))
-    corr = cov / np.outer(np.maximum(se, 1e-300), np.maximum(se, 1e-300))
-    order = cluster_order(corr)
+    corr = correlation_matrix(cov, se)                    # NaN for a parameter with no information, otherwise within [-1, 1]
+    order = cluster_order(np.nan_to_num(corr))
     lam, load = weakest_directions(F, k)
     half = math.sqrt(2.0 * thr)
     w = np.linalg.eigvalsh(0.5 * (F + F.T))
@@ -134,7 +136,7 @@ def draw(path, title, names, scales, x, F, prof=None, k=3, thr=THRESHOLD, show=0
                          "ytick.color": INK2, "text.color": INK})
     height = max(4.6, 0.33 * n + 2.8)
     fig = plt.figure(figsize=(16.5 if n > 6 else 12.5, height), facecolor=SURFACE)
-    gs = fig.add_gridspec(2, 2, width_ratios=[0.95, 1.1], height_ratios=[max(n, 4), max(k, 1) + 1.6], wspace=0.5, hspace=0.12, top=1.0 - 1.35 / height, bottom=0.14)   # 1.35 in above the axes: the figure title, then panel A's legend and title
+    gs = fig.add_gridspec(2, 2, width_ratios=[0.95, 1.1], height_ratios=[max(n, 4), max(k, 1) + 1.6], wspace=0.5, hspace=0.45, top=1.0 - 1.35 / height, bottom=0.14)   # 1.35 in above the axes: the figure title, then panel A's legend and title
     axA = fig.add_subplot(gs[:, 0], facecolor=SURFACE)
     axB = fig.add_subplot(gs[0, 1], facecolor=SURFACE)
     axC = fig.add_subplot(gs[1, 1], facecolor=SURFACE, sharex=axB)
@@ -216,7 +218,7 @@ def draw(path, title, names, scales, x, F, prof=None, k=3, thr=THRESHOLD, show=0
         for sp in ax.spines.values():
             sp.set_visible(False)
 
-    cax = axB.inset_axes([1.5, 0.55, 0.035, 0.42])
+    cax = axB.inset_axes([1.22, 0.55, 0.035, 0.42])           # just right of B's row labels
     cb = fig.colorbar(mesh, cax=cax)
     cb.set_label("rho  /  loading", fontsize=8.5, color=INK2)
     cb.outline.set_visible(False)
