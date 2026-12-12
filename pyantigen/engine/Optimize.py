@@ -7,6 +7,7 @@ Also provides run_all for running experiments (with optional parameter injection
 import os
 import threading
 import time
+from collections import namedtuple
 import numpy as np
 import warnings
 from scipy import stats
@@ -95,6 +96,11 @@ def _block_title_stats(tr, blocks):
         term = n * np.log(sigma_used) + sse / (2.0 * sigma_used * sigma_used)
         tag = ("sigma floor (capped)" if state == "floored_binding"
                else "sigma floor (not binding)")
+    elif state.startswith("clamped_"):
+        # the objective's own term (block_term), so a clamped panel adds up to the objective
+        term = block_term(v).value
+        tag = {"clamped_free": "sigma within bounds", "clamped_lower": "sigma at lower bound",
+               "clamped_upper": "sigma at upper bound", "clamped_fixed": "sigma fixed by bounds"}[state]
     else:
         s2 = max(sigma_used * sigma_used, _SIGMA2_FLOOR)
         term = 0.5 * n * np.log(s2)
@@ -862,7 +868,8 @@ _PREDICTION_SINK = None    # a list while LossGradient.gradient collects, per sc
 
 
 def _record_block(blocks, key, obs, residuals, weights, known_sigma=None,
-                  sigma_floor=None, count_weights=None, log_sigma=None):
+                  sigma_floor=None, count_weights=None, log_sigma=None,
+                  sigma_bounds=None, log_c=None):
     """Accumulate weighted SSE and effective count for one observable block.
 
     Entries are ``[weighted_sse, n_eff, known_sigma_or_None,
@@ -877,12 +884,33 @@ def _record_block(blocks, key, obs, residuals, weights, known_sigma=None,
     ``log_sigma = sum w ln sigma_i``, with ``known_sigma = 1``. Its entry then has a fifth element, ``log_sigma``, which
     :func:`concentrated_nll` adds: the block is ``0.5 sum w (r / sigma_i)^2 + sum w ln sigma_i`` exactly, which is what a
     PEtab likelihood with that noise is (up to ``n/2 ln 2 pi``). Such a block cannot be pooled with one that is not.
+
+    A block whose sigma is estimated within bounds passes ``sigma_bounds`` (a :class:`SigmaBounds` or ``(lower, upper)``)
+    and, when the sigma of its rows is ``c_i * s``, ``weights = w / c_i^2``, ``count_weights = w`` and
+    ``log_c = sum w ln c_i``. The bounds go in the floor slot (the entry keeps four elements, so the per-point test on
+    the fifth is unchanged) with ``log_c`` summed over the contributors. Every contributor of such a block must give the
+    same bounds, and none may be pooled with a block that is not clamped.
     """
     if blocks is None:
         return
     count_w = weights if count_weights is None else count_weights
     bkey = (key, _short_obs_label(obs))
-    acc = blocks.setdefault(bkey, [0.0, 0.0, known_sigma, sigma_floor] + ([0.0] if log_sigma is not None else []))
+    if sigma_bounds is not None:
+        if known_sigma is not None or sigma_floor is not None or log_sigma is not None:
+            raise ValueError(f"block {bkey}: sigma_bounds (a sigma estimated within bounds) cannot be combined with a "
+                             "declared sigma, a per-point sigma or a sigma floor")
+        if not isinstance(sigma_bounds, SigmaBounds):
+            sigma_bounds = make_sigma_bounds(*tuple(sigma_bounds)[:2])
+        sigma_bounds = sigma_bounds._replace(log_c=0.0)
+    acc = blocks.setdefault(bkey, [0.0, 0.0, known_sigma, sigma_bounds if sigma_bounds is not None else sigma_floor]
+                            + ([0.0] if log_sigma is not None else []))
+    if isinstance(acc[3], SigmaBounds) != (sigma_bounds is not None):
+        raise ValueError(
+            f"block {bkey} pools observables whose sigma is estimated within bounds (sigma_bounds) with observables whose "
+            "sigma is not; a block has one noise rule, so give them separate sigma_pool / sigma_block names.")
+    if sigma_bounds is not None and (acc[3].lower, acc[3].upper) != (sigma_bounds.lower, sigma_bounds.upper):
+        raise ValueError(f"block {bkey} pools observables with different sigma_bounds: "
+                         f"{(acc[3].lower, acc[3].upper)} and {(sigma_bounds.lower, sigma_bounds.upper)}")
     if (len(acc) >= 5) != (log_sigma is not None):
         raise ValueError(
             f"block {bkey} pools observables with a per-point sigma (noise_column) and observables without one; a block's "
@@ -891,6 +919,8 @@ def _record_block(blocks, key, obs, residuals, weights, known_sigma=None,
     acc[1] += float(np.sum(count_w))
     if log_sigma is not None:
         acc[4] += float(log_sigma)
+    if sigma_bounds is not None and log_c:
+        acc[3] = acc[3]._replace(log_c=acc[3].log_c + float(log_c))
     if _RESIDUAL_SINK is not None:     # the residual form of the loss (Analytic_gradient.LossGradient.residual_jacobian)
         _RESIDUAL_SINK.append((bkey, np.sqrt(np.asarray(weights, dtype=float)) * np.asarray(residuals, dtype=float)))
     # Pooled blocks must agree: if any contributor asserts a sigma or a floor,
@@ -918,6 +948,259 @@ def _unpack_block(v):
     return float(v[0]), float(v[1]), None, None
 
 
+# --- the per-block sigma terms -----------------------------------------------------------------------------------------
+#
+# A block whose sigma is estimated contributes -log L at its best sigma, without 1/2 ln 2 pi per row:
+#
+#   profiled_sigma_term   sigma over (0, inf):          0.5 n ln(SSE/n)                          (also without the n/2)
+#   clamped_sigma_term    sigma over [lower, upper]:     n ln s* + SSE / (2 s*^2) + sum w ln c_i,   s* = clip(sqrt(SSE/n), lower, upper)
+#
+# The clamped value follows the declared-sigma and cap convention (n ln sigma + SSE / (2 sigma^2) kept), so inside its bounds it
+# is the profiled value + n/2 (+ sum w ln c_i). include_constant=True adds what each leaves out -- n/2 (1 + ln 2 pi) for a profiled
+# block, n/2 ln 2 pi for a clamped one -- so with it the two agree inside the bounds, and both are the PEtab / AMICI -log L.
+
+
+SigmaBounds = namedtuple("SigmaBounds", ["lower", "upper", "log_c"], defaults=[0.0])
+SigmaBounds.__doc__ = (
+    "Bounds [lower, upper] (linear units) of a block's estimated sigma, and the block's sum w ln c_i when the sigma of its rows "
+    "is c_i * s. Held in the sigma_floor slot of a block entry (a float there is a cap, a different rule; see block_term).")
+
+
+def make_sigma_bounds(lower, upper, log_c=0.0, name=None):
+    """A checked :class:`SigmaBounds`. ``None`` stands for 0 (lower) or infinity (upper).
+
+    Raises ValueError for a lower bound that is negative or not finite, an upper bound that is NaN or not positive, and
+    lower > upper. lower == upper is allowed: the sigma is then that number (state ``"clamped_fixed"``).
+    """
+    what = f" of {name!r}" if name is not None else ""
+    lo = 0.0 if lower is None else float(lower)
+    hi = np.inf if upper is None else float(upper)
+    if not np.isfinite(lo) or lo < 0.0:
+        raise ValueError(f"sigma_bounds{what}: the lower bound must be a finite number >= 0, got {lower!r}")
+    if np.isnan(hi) or hi <= 0.0:
+        raise ValueError(f"sigma_bounds{what}: the upper bound must be > 0 (None for no upper bound), got {upper!r}")
+    if lo > hi:
+        raise ValueError(f"sigma_bounds{what}: the lower bound {lo!r} is above the upper bound {hi!r}")
+    return SigmaBounds(lo, hi, float(log_c))
+
+
+def profiled_sigma_term(sse, n):
+    """``(value, dvalue_dsse, sigma_hat)`` of a block whose sigma is profiled out over (0, inf): no bounds, no clamping.
+
+    ``value = 0.5 n ln(max(SSE/n, 1e-30))`` (the n/2 that -log L at sigma_hat also has is left out, as it always was;
+    ``include_constant=True`` adds it back). On the ``_SIGMA2_FLOOR`` plateau (SSE/n <= 1e-30) the value is constant and its
+    derivative 0. *n* must be > 0.
+    """
+    s2 = max(sse / n, _SIGMA2_FLOOR)
+    d = n / (2.0 * sse) if sse / n > _SIGMA2_FLOOR else 0.0
+    return 0.5 * n * np.log(s2), d, float(np.sqrt(s2))
+
+
+def clamped_sigma_term(sse, n, lower, upper, log_c_sum=0.0):
+    """``(value, dvalue_dsse, sigma_used, state)`` of a block whose sigma is profiled out over ``[lower, upper]``.
+
+    *sse* is ``sum w (r_i / c_i)^2`` (residuals scored with weights ``w / c_i^2``), *n* is ``sum w`` (rows, not weights),
+    *log_c_sum* is ``sum w ln c_i`` (0 when every c_i is 1). Then ``sigma_used = clip(sqrt(max(SSE/n, 1e-30)), lower, upper)``
+    and ``value = n ln sigma_used + SSE / (2 sigma_used^2) + log_c_sum``: -log L of the rows at sigma_used, without
+    1/2 ln 2 pi per row. ``dvalue/dSSE = 1 / (2 sigma_used^2)`` in every state; value and derivative are continuous at both
+    bounds (inside, sigma_used moves with SSE but the value is stationary in it; at a bound it does not move).
+
+    ``state``: ``"clamped_free"`` (inside the bounds), ``"clamped_lower"`` / ``"clamped_upper"`` (at a bound),
+    ``"clamped_fixed"`` (lower == upper: sigma is that number whatever the data). Inside the bounds the value is computed as
+    ``0.5 n ln(max(SSE/n, 1e-30)) + n/2 + log_c_sum`` -- the expression and floor of :func:`profiled_sigma_term` -- so
+    ``clamped_sigma_term(S, n, 0, None)`` is the profiled term + n/2 for every S >= 0, S = 0 included.
+
+    SSE/n at or below the floor with a lower bound that does not hold sigma above it (lower = 0, say) warns: sigma is then the
+    floor 1e-15, not an estimate. Raises ValueError for n <= 0 and for bounds :func:`make_sigma_bounds` refuses.
+    """
+    if not n > 0:
+        raise ValueError(f"clamped_sigma_term: n must be > 0, got {n!r}")
+    b = make_sigma_bounds(lower, upper)
+    lo, hi = b.lower, b.upper
+    if lo == hi:
+        s = lo
+        return n * np.log(s) + sse / (2.0 * s * s) + log_c_sum, 1.0 / (2.0 * s * s), s, "clamped_fixed"
+    s2 = max(sse / n, _SIGMA2_FLOOR)
+    sigma_hat = float(np.sqrt(s2))
+    if sigma_hat < lo:
+        s, state = lo, "clamped_lower"
+    elif sigma_hat > hi:
+        s, state = hi, "clamped_upper"
+    else:
+        if not sse / n > _SIGMA2_FLOOR:
+            warnings.warn(f"clamped sigma: SSE/n = {sse / n!r} with lower bound {lo!r}, so sigma is the floor {sigma_hat!r}, "
+                          "not an estimate; give the noise parameter a positive lower bound", RuntimeWarning, stacklevel=2)
+            d = 0.0
+        else:
+            d = n / (2.0 * sse)
+        return 0.5 * n * np.log(s2) + 0.5 * n + log_c_sum, d, sigma_hat, "clamped_free"
+    return n * np.log(s) + sse / (2.0 * s * s) + log_c_sum, 1.0 / (2.0 * s * s), s, state
+
+
+BlockTerm = namedtuple("BlockTerm", ["value", "dvalue_dsse", "sigma", "cost", "state", "constant"])
+
+
+def block_term(v):
+    """One block's term in :func:`concentrated_nll` and what is reported about it, or None for a block with no rows.
+
+    Returns ``BlockTerm(value, dvalue_dsse, sigma, cost, state, constant)``. This is the one place the per-block formulas
+    live: the objective, its SSE derivative (:func:`concentrated_nll_dsse`), the panel titles (:func:`_block_title_stats`),
+    the clamped branches of :func:`describe_nll_terms` and the NLLTERM lines read it. ``constant`` is what
+    ``include_constant=True`` adds: 1/2 ln 2 pi per row, plus n/2 for a profiled block (its value leaves that out).
+
+    Branches, by the block's entry: a declared sigma (``known_sigma`` set); a clamped sigma (a :class:`SigmaBounds` in the
+    floor slot, :func:`clamped_sigma_term`, costs 1 at a bound too); a cap (a float floor: ``min(sigma_hat, floor)``, costs 0
+    while it binds); otherwise profiled (:func:`profiled_sigma_term`).
+    """
+    sse, n, ks, floor = _unpack_block(v)
+    if n <= 0:
+        return None
+    c2pi = 0.5 * n * np.log(2.0 * np.pi)
+    if ks is None and isinstance(floor, SigmaBounds):
+        value, d, s, state = clamped_sigma_term(sse, n, floor.lower, floor.upper, floor.log_c)
+        return BlockTerm(value, d, s, 1, state, c2pi)
+    sigma, cost, state = _block_sigma_resolution(sse, n, ks, floor)
+    if ks is not None:
+        ks = max(float(ks), 1e-300)
+        # n*log(ks) is unconditional, matching the floor branch below --
+        # a genuinely declared sigma never depends on the fitted
+        # parameters, so this is a true per-block constant that moves no
+        # minimizer or gradient in the live fit (safe to always include).
+        # A frozen-floor block also arrives in this branch (see
+        # pyantigen.engine.Optimize._freeze_floor) with a sigma pinned from the
+        # fit, not literally declared, so its n*log(sigma) is exactly the
+        # term the floor branch would have kept had it not been
+        # converted here -- dropping it (as this branch used to, behind
+        # include_constant) silently detached the profile's frozen NLL
+        # from the unfrozen one it is supposed to reproduce exactly at
+        # the optimum, by sum(n*log(sigma_used)) over every floored
+        # block -- thousands of nats on a spec with many tightly-floored
+        # SILK blocks.
+        return BlockTerm(n * np.log(ks) + sse / (2.0 * ks * ks) + _block_log_sigma(v),
+                         1.0 / (2.0 * ks ** 2), sigma, cost, state, c2pi)
+    if floor is not None:
+        sigma_hat = np.sqrt(max(sse / n, _SIGMA2_FLOOR))
+        fl = max(float(floor), 1e-300)
+        sigma_used = min(sigma_hat, fl)
+        if sigma_hat > fl:
+            d = 1.0 / (2.0 * fl ** 2)
+        else:
+            d = n / (2.0 * sse) if sse / n > _SIGMA2_FLOOR else 0.0
+        return BlockTerm(n * np.log(sigma_used) + sse / (2.0 * sigma_used * sigma_used), d, sigma, cost, state, c2pi)
+    value, d, _sigma_hat = profiled_sigma_term(sse, n)
+    return BlockTerm(value, d, sigma, cost, state, 0.5 * n * (1.0 + np.log(2.0 * np.pi)))
+
+
+def _clamp_for(obs_cfg, obs_df, valid, count_weights, scored_weights, known_sigma, sigma_floor):
+    """``(SigmaBounds or None, scored_weights, log_c)`` for one observable of a loss_config.
+
+    ``"sigma_bounds": [lower, upper]`` (linear units; None for an open end) makes the observable's block a clamped one: its
+    sigma is estimated within those bounds (:func:`clamped_sigma_term`). Observables that share one noise parameter share a
+    block through ``sigma_pool`` and must give the same bounds. When the sigma of a row is ``c_i * s``, give
+    ``"sigma_factor": c`` (one number for every row) or ``"sigma_factor_column": "<data column>"`` (one per row): the
+    residuals are then scored with weights ``w / c_i^2`` while each row still counts ``w`` (the caller passes
+    ``count_weights``), so ``sigma_hat = sqrt(sum w (r_i / c_i)^2 / sum w)``, and ``log_c = sum w ln c_i`` is added to the
+    block's value. Without ``sigma_bounds`` nothing changes.
+    """
+    bounds = obs_cfg.get("sigma_bounds")
+    name = obs_cfg.get("observed_variable")
+    factor, factor_col = obs_cfg.get("sigma_factor"), obs_cfg.get("sigma_factor_column")
+    if bounds is None:
+        if factor is not None or factor_col:
+            raise ValueError(f"loss_config observable {name!r}: sigma_factor / sigma_factor_column need sigma_bounds")
+        return None, scored_weights, None
+    if known_sigma is not None or sigma_floor is not None or obs_cfg.get("sigma_floor_from_data"):
+        raise ValueError(
+            f"loss_config observable {name!r}: sigma_bounds estimates the sigma within bounds, so it cannot be combined with a "
+            "declared sigma (noise_column, noise_variable, sigma_method='fixed') or with sigma_floor_from_data (a cap)")
+    try:
+        lower, upper = bounds
+    except (TypeError, ValueError):
+        raise ValueError(f"loss_config observable {name!r}: sigma_bounds must be [lower, upper], got {bounds!r}") from None
+    sb = make_sigma_bounds(lower, upper, name=name)
+    if factor is not None and factor_col:
+        raise ValueError(f"loss_config observable {name!r}: give sigma_factor or sigma_factor_column, not both")
+    count_weights = np.asarray(count_weights, dtype=float)
+    if factor_col:
+        if obs_df is None or factor_col not in getattr(obs_df, "columns", []):
+            raise ValueError(f"loss_config observable {name!r}: sigma_factor_column {factor_col!r} is not a column of its data")
+        c = np.asarray(obs_df[factor_col], dtype=float)
+        if valid is not None:
+            c = c[valid]
+    elif factor is not None:
+        c = np.full(count_weights.shape, float(factor))
+    else:
+        return sb, scored_weights, 0.0
+    bad = ~(np.isfinite(c) & (c > 0))
+    if bad.any():
+        raise ValueError(f"loss_config observable {name!r}: {int(bad.sum())} scored row(s) have a sigma factor that is not a "
+                         f"positive finite number (first: {c[bad][0]!r})")
+    return sb, np.asarray(scored_weights, dtype=float) / c ** 2, float(np.dot(count_weights, np.log(c)))
+
+
+_SIGMA_BOUNDS_KEYS = ("sigma_bounds", "sigma_factor", "sigma_factor_column")
+
+
+def _sigma_bounds_settings(groups, replicates):
+    """``(group, element index, simulation, observable, {key: value})`` for every loss_config observable that sets any of
+    ``sigma_bounds``, ``sigma_factor``, ``sigma_factor_column``. A loss_config that is a function of the replicate is read
+    with the replicate of the element's first simulation that *replicates* holds, as :func:`Fit_cache.loss_fingerprint`
+    reads it; an element with no such replicate is skipped."""
+    out = []
+    for g_name, g_config in sorted((groups or {}).items(), key=lambda kv: str(kv[0])):
+        for i, elem in enumerate((g_config or {}).get("loss_elements", [])):
+            sims = elem.get("simulations") or [elem.get("data_simulation") or elem.get("simulation")]
+            sim = next((x for x in sims if x in (replicates or {})), sims[0] if sims else None)
+            lc = elem.get("loss_config")
+            if callable(lc):
+                if replicates is None or sim not in replicates:
+                    continue
+                lc = lc(replicates[sim])
+            for oc in (lc or {}).get("observables", []):
+                cfg = {k: oc.get(k) for k in _SIGMA_BOUNDS_KEYS if oc.get(k) is not None}
+                if cfg:
+                    out.append((str(g_name), i, sim, oc.get("observed_variable"), cfg))
+    return out
+
+
+def _clamped_observables(groups, replicates):
+    """``(simulation, observable)`` of every loss_config observable that declares ``sigma_bounds``."""
+    return [(sim, obs) for _g, _i, sim, obs, cfg in _sigma_bounds_settings(groups, replicates) if "sigma_bounds" in cfg]
+
+
+def sigma_bounds_fingerprint(groups, replicates):
+    """Hash of the ``sigma_bounds`` / ``sigma_factor`` / ``sigma_factor_column`` settings of a loss configuration, or None
+    when no observable sets any of them.
+
+    Passed to :func:`Fit_cache.fit_fingerprint` and :func:`Profile_checkpoint.spec_fingerprint` as ``sigma_bounds_hash``.
+    None leaves both hashes exactly as they were, so fits and profile points cached without clamped blocks stay valid;
+    a change of bounds or factors gives a new hash, so a fit or point computed under other bounds is not reused.
+    """
+    import hashlib
+    import json
+
+    def _num(x):
+        if x is None or isinstance(x, str):
+            return x
+        try:
+            x = float(x)
+        except (TypeError, ValueError):
+            return repr(x)
+        return round(x, 12) if np.isfinite(x) else repr(x)
+
+    rows = []
+    for g, i, sim, obs, cfg in _sigma_bounds_settings(groups, replicates):
+        b = cfg.get("sigma_bounds")
+        if isinstance(b, (list, tuple)):
+            b = [_num(x) for x in b]
+        elif b is not None:
+            b = repr(b)
+        rows.append([g, i, str(sim), str(obs), b, _num(cfg.get("sigma_factor")), cfg.get("sigma_factor_column")])
+    if not rows:
+        return None
+    return hashlib.sha256(json.dumps(rows, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
 def _block_sigma_resolution(sse, n, known_sigma, sigma_floor=None):
     """(sigma_used, param_cost, state) for one block -- the single place that
     decides what sigma a block actually uses and whether it costs a parameter.
@@ -931,10 +1214,19 @@ def _block_sigma_resolution(sse, n, known_sigma, sigma_floor=None):
     relative epsilon since this only affects display/AIC classification, never
     the value used in the live objective (``concentrated_nll`` uses ``min()``
     directly and needs no epsilon).
+
+    A clamped block (*sigma_floor* a :class:`SigmaBounds`) is ``"clamped_free"``, ``"clamped_lower"``, ``"clamped_upper"``
+    or ``"clamped_fixed"`` (:func:`clamped_sigma_term`) and costs 1 in every state: its noise parameter is estimated, and a
+    bound it reaches is the estimate, not a value given in advance. This differs on purpose from a binding cap (cost 0).
     """
     sigma_hat = float(np.sqrt(max(sse / n, _SIGMA2_FLOOR))) if n > 0 else 0.0
     if known_sigma is not None:
         return float(known_sigma), 0, "declared"
+    if isinstance(sigma_floor, SigmaBounds):
+        if n <= 0:
+            return 0.0, 1, "clamped_free"
+        _value, _d, s, state = clamped_sigma_term(sse, n, sigma_floor.lower, sigma_floor.upper, sigma_floor.log_c)
+        return s, 1, state
     if sigma_floor is not None:
         floor = float(sigma_floor)
         if sigma_hat > floor * (1.0 + 1e-9):
@@ -970,44 +1262,30 @@ def concentrated_nll(blocks, include_constant=False):
     binds still differs from the plain-profiled value by a constant ``+n/2``
     -- fixed for the life of the block, so it moves no minimizer or gradient).
 
+    A block whose entry holds a :class:`SigmaBounds` has its sigma profiled
+    out within those bounds (:func:`clamped_sigma_term`), with the cap's
+    convention: ``n*log(s*) + SSE/(2*s*^2)``, so inside its bounds it is the
+    profiled value ``+n/2``. Every branch is computed by :func:`block_term`.
+    ``include_constant=True`` adds each block's ``constant`` (1/2 ln 2 pi
+    per row and, for a profiled block, the n/2 its value leaves out), so the
+    result is the full -log L and a clamped block inside its bounds equals
+    the profiled one.
+
     *blocks* maps a key to ``[weighted_sse, n_eff, known_sigma_or_None,
     sigma_floor_or_None]``. Returns ``0.0`` for an empty mapping so a spec with
     no resolvable data does not silently produce ``nan``.
     """
     total = 0.0
-    for v in blocks.values():
-        sse, n, ks, floor = _unpack_block(v)
-        if n <= 0:
+    for key, v in blocks.items():
+        t = block_term(v)
+        if t is None:
+            if isinstance(_unpack_block(v)[3], SigmaBounds):
+                warnings.warn(f"clamped block {key} has no scored rows: it adds nothing to the objective and is not "
+                              "counted in k", RuntimeWarning, stacklevel=2)
             continue
-        if ks is not None:
-            ks = max(float(ks), 1e-300)
-            # n*log(ks) is unconditional, matching the floor branch below --
-            # a genuinely declared sigma never depends on the fitted
-            # parameters, so this is a true per-block constant that moves no
-            # minimizer or gradient in the live fit (safe to always include).
-            # A frozen-floor block also arrives in this branch (see
-            # pyantigen.engine.Optimize._freeze_floor) with a sigma pinned from the
-            # fit, not literally declared, so its n*log(sigma) is exactly the
-            # term the floor branch would have kept had it not been
-            # converted here -- dropping it (as this branch used to, behind
-            # include_constant) silently detached the profile's frozen NLL
-            # from the unfrozen one it is supposed to reproduce exactly at
-            # the optimum, by sum(n*log(sigma_used)) over every floored
-            # block -- thousands of nats on a spec with many tightly-floored
-            # SILK blocks.
-            total += n * np.log(ks) + sse / (2.0 * ks * ks) + _block_log_sigma(v)
-            if include_constant:
-                total += 0.5 * n * np.log(2.0 * np.pi)
-        elif floor is not None:
-            sigma_hat = np.sqrt(max(sse / n, _SIGMA2_FLOOR))
-            sigma_used = min(sigma_hat, max(float(floor), 1e-300))
-            total += n * np.log(sigma_used) + sse / (2.0 * sigma_used * sigma_used)
-            if include_constant:
-                total += 0.5 * n * np.log(2.0 * np.pi)
-        else:
-            total += 0.5 * n * np.log(max(sse / n, _SIGMA2_FLOOR))
-            if include_constant:
-                total += 0.5 * n * (1.0 + np.log(2.0 * np.pi))
+        total += t.value
+        if include_constant:
+            total += t.constant
     return float(total)
 
 
@@ -1016,19 +1294,13 @@ def concentrated_nll_dsse(blocks):
 
     Mirrors ``concentrated_nll`` branch by branch, so the two cannot drift apart silently (tests compare them):
     a declared sigma gives ``1/(2 sigma^2)``; a profiled sigma ``n/(2 SSE)`` (zero on the ``_SIGMA2_FLOOR`` plateau);
-    a floored block is profiled until the cap binds, and ``1/(2 floor^2)`` from then on.
+    a floored block is profiled until the cap binds, and ``1/(2 floor^2)`` from then on; a clamped block
+    ``1/(2 sigma_used^2)`` (:func:`clamped_sigma_term`). Read from :func:`block_term`.
     """
     out = {}
     for key, v in blocks.items():
-        sse, n, ks, floor = _unpack_block(v)
-        if n <= 0:
-            out[key] = 0.0
-        elif ks is not None:
-            out[key] = 1.0 / (2.0 * max(float(ks), 1e-300) ** 2)
-        elif floor is not None and np.sqrt(max(sse / n, _SIGMA2_FLOOR)) > max(float(floor), 1e-300):
-            out[key] = 1.0 / (2.0 * max(float(floor), 1e-300) ** 2)
-        else:
-            out[key] = n / (2.0 * sse) if sse / n > _SIGMA2_FLOOR else 0.0
+        t = block_term(v)
+        out[key] = 0.0 if t is None else t.dvalue_dsse
     return out
 
 
@@ -1349,6 +1621,8 @@ def loss_function_evaluated(
             sigma_floor, floor_obj = (
                 _sigma_floor_for(obs_cfg, t_data, y_data, y_sim_ref=y_pred)
                 if known_sigma is None else (None, None))
+            sigma_bounds, scored_weights, log_c = _clamp_for(obs_cfg, obs_df, valid, obs_weights_v, scored_weights,
+                                                             known_sigma, sigma_floor)
             pobs = _pool_label_source(obs, obs_cfg)
             frozen_value = (frozen_sigmas.get((block_id, _short_obs_label(pobs)))
                            if frozen_sigmas else None)
@@ -1357,7 +1631,8 @@ def loss_function_evaluated(
             _record_block(blocks, block_id,
                           pobs, residuals, scored_weights,
                           known_sigma=known_sigma, sigma_floor=sigma_floor,
-                          count_weights=obs_weights_v, log_sigma=log_sigma)
+                          count_weights=obs_weights_v, log_sigma=log_sigma,
+                          sigma_bounds=sigma_bounds, log_c=log_c)
             if _PREDICTION_SINK is not None:      # Analytic_gradient.LossGradient._exact_gradient
                 _PREDICTION_SINK.append({"block": (block_id, _short_obs_label(pobs)), "result": result, "column": obs_col,
                                          "predict": (lambda tab, _o=obs, _p=param_dict: _observable_series(_o, tab, _p)),
@@ -1638,6 +1913,8 @@ def loss_function_composite(
         sigma_floor, floor_obj = (
             _sigma_floor_for(obs_cfg, t_data, y_data, y_sim_ref=y_pred)
             if known_sigma is None else (None, None))
+        sigma_bounds, scored_weights, log_c = _clamp_for(obs_cfg, obs_df, valid, obs_weights_v, scored_weights,
+                                                         known_sigma, sigma_floor)
         pobs = _pool_label_source(obs, obs_cfg)
         frozen_value = (frozen_sigmas.get((block_id, _short_obs_label(pobs)))
                        if frozen_sigmas else None)
@@ -1646,7 +1923,8 @@ def loss_function_composite(
         _record_block(blocks, block_id,
                       pobs, residuals, scored_weights,
                       known_sigma=known_sigma, sigma_floor=sigma_floor,
-                      count_weights=obs_weights_v, log_sigma=log_sigma)
+                      count_weights=obs_weights_v, log_sigma=log_sigma,
+                      sigma_bounds=sigma_bounds, log_c=log_c)
         if _PREDICTION_SINK is not None:          # an aggregate of simulations: differentiated sub by sub, then through the aggregation
             _PREDICTION_SINK.append({"block": (block_id, _short_obs_label(pobs)), "column": None, "result": None,
                                      "composite": {"subs": subs_info, "aggregation": aggregation,
@@ -2021,7 +2299,8 @@ def describe_nll_terms(p_vec, models, replicates, param_names, scales, groups,
 
     so its whole influence is summarised by its ML sigma and its point count.
     A block that fits badly shows a large sigma; a block with many points
-    carries more weight for the same sigma.
+    carries more weight for the same sigma. A clamped block (sigma_bounds)
+    contributes its objective term, :func:`clamped_sigma_term`.
 
     ``group_normalization`` and ``fixed_sigmas`` are accepted and ignored --
     neither enters the likelihood any more. They are kept in the signature so
@@ -2052,6 +2331,8 @@ def describe_nll_terms(p_vec, models, replicates, param_names, scales, groups,
             contrib = sse / (2.0 * sigma * sigma) + _block_log_sigma(v)
         elif state in ("floored_binding", "floored_free"):
             contrib = n * np.log(sigma) + sse / (2.0 * sigma * sigma)
+        elif state.startswith("clamped_"):
+            contrib = block_term(v).value
         else:
             contrib = 0.5 * n * np.log(max(sigma * sigma, _SIGMA2_FLOOR))
         rows.append({
@@ -2507,7 +2788,8 @@ def compute_wald_uncertainty(nll_func, x, bounds=None, loss_scale=1.0, alpha=0.0
 
 
 def _make_anchor_cache(paths, tag, param_names, x_opt, groups, scales,
-                       model_text, fixed_sigmas, bounds, enabled=True):
+                       model_text, fixed_sigmas, bounds, enabled=True,
+                       sigma_bounds_hash=None):
     """An :class:`AnchorCache` beside this run's profile checkpoints, or None.
 
     Keyed on exactly what the Hessian depends on, so it is shared with the
@@ -2524,7 +2806,7 @@ def _make_anchor_cache(paths, tag, param_names, x_opt, groups, scales,
             return None
         model_hash, spec_hash = spec_fingerprint(
             param_names, x_opt, groups, scales, model_text,
-            fixed_sigmas=fixed_sigmas,
+            fixed_sigmas=fixed_sigmas, sigma_bounds_hash=sigma_bounds_hash,
         )
         return AnchorCache(
             root, default_run_id(tag, model_hash, spec_hash),
@@ -6417,6 +6699,13 @@ def _run_amici_profile_stage(res_x, param_names, bounds, scales, optimizer_kwarg
         ProfileCheckpoint, default_run_id, solver_fingerprint, spec_fingerprint,
     )
 
+    _clamped = _clamped_observables(groups, replicates)
+    if _clamped:
+        raise RuntimeError(
+            f"the AMICI profile does not support clamped concentrated sigmas: {len(_clamped)} observable(s) declare "
+            f"sigma_bounds (first: {_clamped[0]!r}). Its objective is the residual form f = const + 0.5 r.r, which needs "
+            "every sigma known; a clamped sigma is re-estimated at every point. Profile these on the default route, or "
+            "declare the sigmas.")
     if sigma_floor_mode() != "fixed":
         raise RuntimeError("the AMICI profile needs sigma_floor='fixed' (PYANTIGEN_SIGMA_FLOOR=fixed): its objective is "
                            "the residual form f = const + 0.5 r.r, which needs every sigma known")
@@ -7144,6 +7433,7 @@ def _run_parallel_profile_with_checkpoint(
         param_names, res_x, groups, scales, model_text,
         fixed_sigmas=fixed_sigmas,
         solver_hash=solver_fingerprint(replicates),
+        sigma_bounds_hash=sigma_bounds_fingerprint(groups, replicates),
     )
     # run_id must be stable across launches or resuming can never happen.
     run_id = default_run_id(run_id, model_hash, spec_hash)
@@ -7313,6 +7603,7 @@ def _run_fast_profile_with_checkpoint(
         param_names, res_x, groups, scales, model_text,
         fixed_sigmas=fixed_sigmas,
         solver_hash=solver_fingerprint(replicates),
+        sigma_bounds_hash=sigma_bounds_fingerprint(groups, replicates),
     )
     run_id = default_run_id(run_id, model_hash, spec_hash)
     root = paths.get("plot_path") if checkpoint_enabled else None
@@ -7985,6 +8276,7 @@ def run_optimization_from_groups(
                 parameter_hash=parameter_fingerprint(
                     {k: models[k] for k in active_replicates}, exclude=param_names),
                 loss_hash=loss_fingerprint(optimization_spec.groups, active_replicates),
+                sigma_bounds_hash=sigma_bounds_fingerprint(optimization_spec.groups, active_replicates),
             )
             fit_cache = FitCache(paths.get("plot_path"), groups_tag,
                                  _fit_model_hash, _fit_hash, len(param_names))
@@ -8657,6 +8949,8 @@ def run_optimization_from_groups(
                     _c = _sse / (2.0 * _sg * _sg) + _block_log_sigma(_v)
                 elif _st in ("floored_binding", "floored_free"):
                     _c = _n_t * np.log(_sg) + _sse / (2.0 * _sg * _sg)
+                elif _st.startswith("clamped_"):
+                    _c = block_term(_v).value
                 else:
                     _c = 0.5 * _n_t * np.log(max(_sg * _sg, _SIGMA2_FLOOR))
                 _sum_terms += float(_c)
@@ -8799,6 +9093,7 @@ def run_optimization_from_groups(
                         paths, groups_tag, param_names, res.x,
                         optimization_spec.groups, scales, model_text,
                         fixed_sigmas, bounds, enabled=settings_checkpoint,
+                        sigma_bounds_hash=sigma_bounds_fingerprint(optimization_spec.groups, replicates),
                     ),
                 )
 

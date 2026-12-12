@@ -207,6 +207,11 @@ class LossGradient:
             if n <= 0:
                 continue
             s, _cost, state = O._block_sigma_resolution(sse, n, ks, fl)
+            if state.startswith("clamped_"):
+                raise AnalyticGradientError(
+                    f"block {key} has a clamped concentrated sigma ({state}, sigma_bounds): the residual form "
+                    "(Levenberg-Marquardt, the AMICI profile, the Fisher information) needs every sigma known and does "
+                    "not support clamped blocks. Fit with a gradient method on the default objective, or declare the sigma.")
             if state != "declared":
                 raise AnalyticGradientError(
                     f"block {key} profiles its sigma ({state}): the residual form needs every sigma known "
