@@ -914,11 +914,20 @@ def recheck(pr: ProfileProblem, k, direction, st: WalkSettings = None, store=Non
     """Refit every walk point from other starts (itself, the previous, then the next point), keeping the lowest nll.
 
     With ``PYANTIGEN_PROFILE_RECHECK=rewalk`` the pass is :func:`pyantigen.engine.Profile_rewalk.rewalk` instead: a warm re-walk in small steps of a
-    side whose crossing the standard passes left unresolved, box-limited or behind a gap.
+    side whose crossing the standard passes left unresolved, box-limited or behind a gap. ``continue`` is :func:`pyantigen.engine.Profile_continue.continue_capped` (every
+    point that stopped on the evaluation cap, whatever file it is in, refitted from its own best vector) and ``polish`` is :func:`pyantigen.engine.Profile_polish.polish`
+    (the unconverged points near the level re-solved from their neighbours' vectors). :mod:`pyantigen.engine.Profile_rounds` says which one a side needs.
     """
-    if os.environ.get("PYANTIGEN_PROFILE_RECHECK") == "rewalk":
+    mode = os.environ.get("PYANTIGEN_PROFILE_RECHECK")
+    if mode == "rewalk":
         from pyantigen.engine.Profile_rewalk import rewalk
         return rewalk(pr, k, direction, st, store, deadline, log, walk_kind)
+    if mode == "continue":
+        from pyantigen.engine.Profile_continue import continue_capped
+        return continue_capped(pr, k, direction, st, store, deadline, log, walk_kind)
+    if mode == "polish":
+        from pyantigen.engine.Profile_polish import polish
+        return polish(pr, k, direction, st, store, deadline, log, walk_kind)
     st = st or WalkSettings()
     store = store or MemoryStore()
     say = log or (lambda *_: None)
