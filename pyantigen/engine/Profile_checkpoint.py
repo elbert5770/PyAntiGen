@@ -355,7 +355,8 @@ def _stable_key(key):
 
 
 def spec_fingerprint(param_names, x_opt, groups, scales, model_text,
-                     fixed_sigmas=None, solver_hash=None, include_optimum=True):
+                     fixed_sigmas=None, solver_hash=None, include_optimum=True,
+                     sigma_bounds_hash=None):
     """Stable hashes identifying what a set of profile points belongs to.
 
     Points computed against a different model, parameter set, optimum, or set of
@@ -419,6 +420,10 @@ def spec_fingerprint(param_names, x_opt, groups, scales, model_text,
             # points computed under one must not be resumed under the other. Absent at the default, which keeps
             # every existing profile directory valid.
             **({"sigma_floor": _sigma_floor_mode()} if _sigma_floor_mode() != "cap" else {}),
+            # Clamped sigmas (Optimize.sigma_bounds_fingerprint): points computed under other bounds or factors are a
+            # different objective. Absent when no observable sets sigma_bounds / sigma_factor / sigma_factor_column,
+            # which keeps every existing profile directory valid.
+            **({"sigma_bounds": str(sigma_bounds_hash)} if sigma_bounds_hash else {}),
         },
         sort_keys=True,
     )

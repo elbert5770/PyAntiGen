@@ -189,7 +189,8 @@ def loss_fingerprint(groups, replicates):
 def fit_fingerprint(param_names, x0_lin, bounds_lin, scales, groups, model_text,
                     method, optimizer_kwargs, n_starts=1, start_seed=None,
                     search_decades=None, solver_hash=None, data_hash=None,
-                    start_sampler="lhs", parameter_hash=None, loss_hash=None):
+                    start_sampler="lhs", parameter_hash=None, loss_hash=None,
+                    sigma_bounds_hash=None):
     """Hashes identifying a fit *problem*, before it has been solved.
 
     Deliberately distinct from :func:`pyantigen.engine.Profile_checkpoint.spec_fingerprint`,
@@ -250,6 +251,10 @@ def fit_fingerprint(param_names, x0_lin, bounds_lin, scales, groups, model_text,
     }
     if _sigma_mode != "cap":
         key["sigma_floor"] = _sigma_mode
+    # Clamped sigmas (Optimize.sigma_bounds_fingerprint): their bounds and factors decide what the fit minimizes. Present
+    # only when some observable sets sigma_bounds, sigma_factor or sigma_factor_column, so every other fit keeps its hash.
+    if sigma_bounds_hash is not None:
+        key["sigma_bounds"] = str(sigma_bounds_hash)
     # Held parameter values and the loss configuration (see parameter_fingerprint, loss_fingerprint). Left out when not
     # given, so callers without the replicates in hand keep the hash they had.
     if parameter_hash is not None:
