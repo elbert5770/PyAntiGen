@@ -38,6 +38,7 @@ MODE_ENV = "PYANTIGEN_PROFILE_MODE"          # walk (default) | pins | fim | col
 ANCHOR_TOL = 1e-4                            # optimizer-space distance at which a refit is a different anchor
 BACKFILL_ENV = "PYANTIGEN_PROFILE_BACKFILL"  # converged points wanted inside the level on each side; 0 turns the last pass off
 NO_WIDEN_ENV = "PYANTIGEN_PROFILE_NO_WIDEN"  # comma-separated bounds the walk never widens: name, name:lower or name:upper (also the spec's profile_no_widen)
+CONTROLLED_ENV = "PYANTIGEN_PROFILE_CONTROLLED"          # 1: the controlled walk (WalkSettings.controlled: small first hop, PID hop size, points kept going while they improve)
 FIRST_HOP_ENV = "PYANTIGEN_PROFILE_FIRST_HOP"            # cap on the walk's first hop, in decades (WalkSettings.first_hop_max)
 POINT_EVALS_ENV = "PYANTIGEN_PROFILE_POINT_EVALS"        # evaluations per profile point (WalkSettings.point_max_evals, default 40)
 PLATEAU_ENV = "PYANTIGEN_PROFILE_PLATEAU"                # window, in evaluations, of the plateau stop of a profile point (WalkSettings.plateau_window; 0 = off)
@@ -80,7 +81,7 @@ def settings_from_spec(declared):
 
 def settings_from_env(env=None, declared=None):
     """``(mode, WalkSettings)`` from the spec's *declared* ``profile_walk`` (:func:`settings_from_spec`), then ``PYANTIGEN_PROFILE_MODE``, ``..._PINS``,
-    ``..._BACKFILL``, ``..._NO_WIDEN``, ``..._FIRST_HOP``, ``..._POINT_EVALS``, ``..._PLATEAU*``, ``..._NOISE_FLOOR`` and ``..._POLISH``, which win."""
+    ``..._BACKFILL``, ``..._NO_WIDEN``, ``..._CONTROLLED``, ``..._FIRST_HOP``, ``..._POINT_EVALS``, ``..._PLATEAU*``, ``..._NOISE_FLOOR`` and ``..._POLISH``, which win."""
     env = os.environ if env is None else env
     mode = (env.get(MODE_ENV) or "walk").strip().lower()
     if mode not in ("walk", "pins", "fim", "collect"):
@@ -92,6 +93,8 @@ def settings_from_env(env=None, declared=None):
         st.backfill_points = int(env[BACKFILL_ENV])
     if env.get(NO_WIDEN_ENV, "").strip():
         st.no_widen = tuple(v.strip() for v in env[NO_WIDEN_ENV].split(",") if v.strip())
+    if env.get(CONTROLLED_ENV, "").strip():
+        st.controlled = env[CONTROLLED_ENV].strip().lower() in ("1", "true", "yes", "on")
     if env.get(FIRST_HOP_ENV, "").strip():
         st.first_hop_max = float(env[FIRST_HOP_ENV])
     if env.get(POINT_EVALS_ENV, "").strip():
