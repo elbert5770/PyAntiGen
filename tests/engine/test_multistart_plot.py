@@ -61,3 +61,22 @@ def test_collect_draws_the_waterfall_and_survives_a_plot_failure(tmp_path, monke
     assert report["best"] == 1                                   # the collect still finished and wrote its files
     assert (tmp_path / "best.json").exists()
     assert any("waterfall plot not drawn" in m for m in logs)
+
+
+def test_waterfall_filename_and_collect_include_project_and_opt_names(tmp_path):
+    assert MP.waterfall_filename() == "waterfall.png"
+    assert MP.waterfall_filename("Elbert_Esguerra_20261218_SILK", "silk_appfull_amici_multistart") == (
+        "Elbert_Esguerra_20261218_SILK_silk_appfull_amici_multistart_waterfall.png"
+    )
+    assert MP.waterfall_filename("MyProj", None) == "MyProj_waterfall.png"
+
+    _write_starts(str(tmp_path), [-100.0, -101.0, -99.0])
+    out = MP.plot_directory(str(tmp_path), n_starts=3, model_name="ProjA", opt_name="silk_opt")
+    assert out == str(tmp_path / "ProjA_silk_opt_waterfall.png")
+    assert os.path.getsize(out) > 1000
+    os.unlink(out)
+
+    logs = []
+    MA.collect(str(tmp_path), ["a", "b"], 3, log=logs.append, model_name="ProjA", opt_name="silk_opt")
+    assert (tmp_path / "ProjA_silk_opt_waterfall.png").exists()
+    assert any("ProjA_silk_opt_waterfall.png" in m for m in logs)

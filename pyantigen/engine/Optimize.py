@@ -8253,7 +8253,9 @@ def run_optimization_from_groups(
                 _ms_dir = _MA.start_dir(fit_cache)
                 _ms_n = int(getattr(optimization_spec, "n_starts", 1) or 1)
                 if _ms_task == "collect":
-                    _MA.collect(_ms_dir, param_names, _ms_n)
+                    _MA.collect(_ms_dir, param_names, _ms_n,
+                                model_name=paths.get("MODEL_NAME") or None,
+                                opt_name=paths.get("optimization_name") or groups_tag or None)
                 else:
                     _ms_pts = _multistart_points(x0, bounds, scales, _ms_n,
                                                  search_decades=getattr(optimization_spec, "search_decades", None),

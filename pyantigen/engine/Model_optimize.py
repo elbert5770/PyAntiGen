@@ -1119,6 +1119,9 @@ def setup_optimization(settings, optimization_settings, experiment_dict):
         _run_steady_state(model_text, paths, settings)
         model_text, paths = AntimonyGen(MODEL_NAME, repo_root=REPO_ROOT)
 
+    if settings.get("optimization_name"):
+        paths["optimization_name"] = settings["optimization_name"]
+
     param_names = optimization_settings["param_names"]
     x0          = optimization_settings["x0"]
     bounds      = optimization_settings.get("bounds")
@@ -1191,6 +1194,9 @@ def setup_optimization_from_groups(settings, optimization_settings, EXPERIMENT_d
     if settings.get("run_steady_state_first"):
         _run_steady_state(model_text, paths, settings)
         model_text, paths = AntimonyGen(MODEL_NAME, repo_root=REPO_ROOT)
+
+    if settings.get("optimization_name"):
+        paths["optimization_name"] = settings["optimization_name"]
 
     experiment    = EXPERIMENT_dict["EXPERIMENT"]
     plot_function = EXPERIMENT_dict["plot"]
