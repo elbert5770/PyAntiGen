@@ -930,7 +930,8 @@ def densify(pr: ProfileProblem, k, direction, st: WalkSettings = None, store=Non
                       key=lambda q: direction * q.x_fixed)
 
     def widest(pts):
-        end = next((i for i, q in enumerate(pts) if i > 0 and q.dnll > st.level), None)
+        # A point within fill_tol under the level is the crossing as far as fill is concerned: nothing past it is inside the curve.
+        end = next((i for i, q in enumerate(pts) if i > 0 and q.dnll >= st.level - st.fill_tol), None)
         if end is None:
             return None
         # A gap too narrow to subdivide usefully is a jump in dnll between neighbouring values, not a hole: bisecting it only
