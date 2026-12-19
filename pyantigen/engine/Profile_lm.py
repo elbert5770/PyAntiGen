@@ -42,6 +42,10 @@ class LmSettings:
     noise_pg: Optional[float] = None   # the gradient's own error floor, measured (Profile_amici.measure_noise_floor); None: not known. A projected gradient at or under it cannot be told from zero
     polish_evals: int = 0           # 0: off. A point that stopped above ``noise_pg`` but under ``polish_pg`` is refined this many evaluations with ``LmSolver.evaluate_tight`` (tighter sensitivities) ...
     polish_pg: float = 0.5          # ... when its projected gradient (nats) is under this
+    second_order: Optional[tuple] = None   # n x n (full parameter order): the term S = sum r_i d2r_i Gauss-Newton leaves out, measured at the optimum
+                                    # (Profile_amici.measure_curvature). Each solve starts from it and updates it from its own steps (:func:`secant_update`);
+                                    # the model is J^T J + S or plain J^T J, whichever predicted the last trial step better. None: plain Gauss-Newton
+    column_norms: Optional[tuple] = None   # norm of each column of J where second_order was measured: a parameter that has lost sensitivity loses its part of S
 
 
 def plateau_reached(history, evals, window, tol, pg, pg_max):
@@ -99,6 +103,36 @@ def lm_step(H, g, lam, x, lb, ub, cap):
     if m > cap:
         s *= cap / m
     return s, float(-(g @ s + 0.5 * s @ H @ s))
+
+
+def secant_update(S, s, y_s, y):
+    """The sized symmetric secant update of the second-order term (NL2SOL: Dennis, Gay and Welsch 1981).
+
+    *s* is the step, ``y_s = (J+ - J)^T r+`` the change the second-order term must reproduce along it (``S+ s = y_s``) and ``y = g+ - g`` the change
+    of the whole gradient, which weights the update. *S* is first scaled down when it claims more curvature along *s* than was seen. A step with
+    no positive curvature (``y^T s <= 0``) carries no usable weighting and leaves *S* as it was.
+    """
+    ys = float(y @ s)
+    if not ys > 1e-10 * float(np.linalg.norm(y) * np.linalg.norm(s)):
+        return S
+    sSs = float(s @ S @ s)
+    if sSs != 0.0:
+        S = min(1.0, abs(float(s @ y_s)) / abs(sSs)) * S
+    v = y_s - S @ s
+    return S + (np.outer(v, y) + np.outer(y, v)) / ys - float(s @ v) / ys ** 2 * np.outer(y, y)
+
+
+def model_matrix(G, S):
+    """``G + S`` made positive definite: a direction on which the sum has no positive curvature takes the Gauss-Newton curvature there."""
+    H = G + S
+    H = 0.5 * (H + H.T)
+    w, V = np.linalg.eigh(H)
+    floor = 1e-10 * max(float(np.abs(w).max()), 1e-30)
+    bad = w <= floor
+    if not bad.any():
+        return H
+    w[bad] = np.maximum(np.einsum("ij,ik,kj->j", V[:, bad], G, V[:, bad]), floor)
+    return (V * w) @ V.T
 
 
 @dataclass
@@ -166,6 +200,19 @@ def minimize(evaluate: Callable, x0, lb, ub, free, settings: LmSettings = None, 
     lam, nu, cap = st.lam0, 2.0, st.step0
     verdict, pg, reason = "not_converged", None, "evaluation budget spent"
     history = [(evals, f)]
+    S, augmented = None, False
+    if st.second_order is not None:
+        S = np.asarray(st.second_order, float)[np.ix_(free, free)]
+        if st.column_norms is not None:
+            ref = np.asarray(st.column_norms, float)[free]
+            q = np.minimum(1.0, np.linalg.norm(Jf, axis=0) / np.maximum(ref, 1e-30))
+            S = S * np.outer(q, q)
+        augmented = True
+
+    def model():
+        G = Jf.T @ Jf
+        return model_matrix(G, S) if augmented else G
+
     while True:
         verdict, pg = judge(x[free], g, lb[free], ub[free], st.pg_tol)
         if verdict == "converged":
@@ -176,7 +223,7 @@ def minimize(evaluate: Callable, x0, lb, ub, free, settings: LmSettings = None, 
             # be told from a stationary one, so neither the Newton decrement (computed from the same gradient) nor a longer run decides anything.
             verdict, reason = "converged", f"projected gradient {pg:.3g} within the gradient noise floor {st.noise_pg:.3g}"
             break
-        nd = lm_step(Jf.T @ Jf, g, st.lam_min, x[free], lb[free], ub[free], 1e9)[1]
+        nd = lm_step(model(), g, st.lam_min, x[free], lb[free], ub[free], 1e9)[1]
         if pg is not None and pg <= pg_loose and nd < newton_tol:
             verdict, reason = "converged", f"newton decrement {nd:.2g} < {newton_tol} (projected gradient {pg:.3g})"
             break
@@ -189,7 +236,7 @@ def minimize(evaluate: Callable, x0, lb, ub, free, settings: LmSettings = None, 
             break
         if late():
             raise OutOfTime
-        H = Jf.T @ Jf
+        H = model()
         s, pred = lm_step(H, g, lam, x[free], lb[free], ub[free], cap)
         for _ in range(8):
             if pred > 0:
@@ -204,6 +251,14 @@ def minimize(evaluate: Callable, x0, lb, ub, free, settings: LmSettings = None, 
         en = ev(xn)
         rho = float("nan") if en is None else (f - en[0]) / pred
         ok = en is not None and rho > 1e-3
+        if S is not None and en is not None:
+            # Every evaluated step, accepted or not, says what the curvature along it was. Which model to use next is judged before the update.
+            G = Jf.T @ Jf
+            actual = f - en[0]
+            miss = [abs(actual + g @ s + 0.5 * s @ M @ s) for M in (model_matrix(G, S), G)]
+            augmented = bool(miss[0] <= miss[1])
+            Jn = en[2][:, free]
+            S = secant_update(S, s, (Jn - Jf).T @ en[1], Jn.T @ en[1] - g)
         say(f"f {f:.6f} pg {pg:.4g} lam {lam:.2e} cap {cap:.3g} pred {pred:.4g} "
             f"{'FAILED' if en is None else f'rho {rho:.3g}'} -> {'accept' if ok else 'reject'}")
         if ok:

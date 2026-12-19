@@ -97,6 +97,11 @@ class WalkSettings:
     noise_floor_mode: str = "measure"       # "measure": Profile_amici.run measures the floor at the optimum (two evaluations at different solver tolerances); "off": it does not
     polish_evals: int = 0           # 0: off. Evaluations of a tighter-tolerance polish of a point that stopped under ``polish_pg`` above the noise floor (Profile_lm.LmSettings.polish_evals)
     polish_pg: float = 0.5
+    curvature: bool = False         # Profile_amici.run: measure the true second derivative at the optimum (2 evaluations per parameter); J'J leaves out sum r d2r, and for a
+                                    # parameter the others can compensate (the microglia dwell time) that can be nearly all of its curvature. Used by the predictor and,
+                                    # as the start of a secant estimate, by every point's solver (LmSettings.second_order)
+    curvature_step: float = 0.005   # ... by central differences of J'r this far either side (optimizer space)
+    newton_tol: Optional[float] = None      # a point is converged when the predicted gain still to be had is under this (nats); None: LmSettings.newton_tol
     weak_defaults: bool = True      # Profile_amici.run: a side whose parameter loads on a weak FIM direction gets ``weak_first_hop`` and ``weak_plateau_window`` unless set
     weak_eig: float = 1e-6          # ... "weak": an eigenvalue of J'J under this times the largest
     weak_load: float = 0.1          # ... "loads": the parameter's squared component on those eigenvectors, summed, is at least this
@@ -259,7 +264,7 @@ def plan_step_controlled(records, sd_first, st: WalkSettings, unit=1.0):
     return float(np.clip(h_last * math.exp(dlog), st.h_min, st.h_max))
 
 
-def tangent_matrix(J, x, lb, ub, ridge=1e-9, tol=BOUND_TOL):
+def tangent_matrix(J, x, lb, ub, ridge=1e-9, tol=BOUND_TOL, extra=None):
     """Direction in which the nuisance parameters move when parameter *k* is moved away from the optimum, for every k: an n x n matrix T, column k.
 
     From the Gauss-Newton Hessian H = J'J at the optimum (J the residual Jacobian in the optimizer space): minimizing 0.5 d'H d over the nuisance
@@ -271,6 +276,8 @@ def tangent_matrix(J, x, lb, ub, ridge=1e-9, tol=BOUND_TOL):
     J = np.asarray(J, float)
     x = np.asarray(x, float)
     H = J.T @ J
+    if extra is not None:
+        H = H + np.asarray(extra, float)       # the second-order term (n x n)
     n = len(x)
     free = ~(((x - np.asarray(lb, float)) <= tol) | ((np.asarray(ub, float) - x) <= tol))
     T = np.zeros((n, n))
