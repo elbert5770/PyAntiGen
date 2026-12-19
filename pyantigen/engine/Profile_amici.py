@@ -284,28 +284,63 @@ def write_noise_floor(store_dir, measured):
         os.remove(tmp)
 
 
-def measure_curvature(evaluate, x, J, h):
-    """``S = H - J'J`` at *x*: H is the central difference of the gradient ``J'r`` at ``x_k +- h`` for every k (two evaluations each), symmetrized."""
+def measure_curvature(evaluate, x, J, h, lb=None, ub=None, log=None):
+    """``S = H - J'J`` at *x*: H is the central difference of the gradient ``J'r`` at ``x_k +- h`` for every k (two evaluations each), symmetrized.
+
+    With bounds *lb*, *ub* (optimizer space) the two points of a parameter are clamped into them and the difference is divided by the spacing actually
+    used, so a parameter on or within *h* of a bound is differenced one-sided (from the gradient at *x* itself, one extra evaluation made the first time it is
+    needed) and the objective is never asked for outside the box. A parameter whose evaluation fails, or that has no room (``lb == ub``), gets no second-order
+    term (its row and column of S are zero: plain Gauss-Newton there) and is named in *log*; the other parameters are measured as usual.
+    """
+    say = log or (lambda *_: None)
     x = np.asarray(x, float)
     J = np.asarray(J, float)
-    H = np.zeros((len(x), len(x)))
-    for k in range(len(x)):
+    n = len(x)
+    lo_b = np.full(n, -np.inf) if lb is None else np.asarray(lb, float)
+    hi_b = np.full(n, np.inf) if ub is None else np.asarray(ub, float)
+    H = np.zeros((n, n))
+    unknown = []
+    at_x = {}
+
+    def gradient(xx, k):
+        if xx[k] == x[k]:                                  # clamped onto the optimum itself: the gradient there, evaluated once
+            if "g" not in at_x:
+                out = evaluate(x.copy())
+                at_x["g"] = None if out is None else out[2].T @ out[1]
+            return at_x["g"]
+        out = evaluate(xx)
+        return None if out is None else out[2].T @ out[1]
+
+    for k in range(n):
+        hi, lo = min(x[k] + h, hi_b[k]), max(x[k] - h, lo_b[k])
+        if not hi > lo:
+            unknown.append(f"{k} (no room between its bounds)")
+            continue
         g = []
-        for sign in (1.0, -1.0):
+        for target in (hi, lo):
             xx = x.copy()
-            xx[k] += sign * h
-            out = evaluate(xx)
-            if out is None:
-                raise RuntimeError(f"curvature: the objective could not be evaluated at x[{k}] {sign * h:+g}")
-            g.append(out[2].T @ out[1])
-        H[:, k] = (g[0] - g[1]) / (2.0 * h)
-    return 0.5 * (H + H.T) - J.T @ J
+            xx[k] = target
+            g.append(gradient(xx, k))
+        if g[0] is None or g[1] is None:
+            unknown.append(f"{k} (the objective could not be evaluated at x[{k}] = {(hi if g[0] is None else lo):+.6g})")
+            continue
+        H[:, k] = (g[0] - g[1]) / (hi - lo)
+    S = 0.5 * (H + H.T) - J.T @ J
+    for entry in unknown:
+        k = int(entry.split()[0])
+        S[k, :] = 0.0
+        S[:, k] = 0.0
+    if unknown:
+        say("[profile] curvature not measured for parameter " + "; ".join(unknown) + ": plain Gauss-Newton there")
+    return S
 
 
-def profile_curvature(evaluate, x, J, names, st, store_dir, log=print):
+def profile_curvature(evaluate, x, J, names, st, store_dir, log=print, lb=None, ub=None, floors=None):
     """``(S, column norms of J)`` for ``st.curvature``, measured once per profile and kept in ``curvature.json``; ``(None, None)`` when not asked for.
 
     Array tasks that start together would each measure it; a ``fim`` run of the profile first (``PYANTIGEN_PROFILE_MODE=fim``) writes it for all of them.
+    *lb*, *ub* keep the measurement inside the declared box (see :func:`measure_curvature`). *floors* (the floors stamp) is stored with the file, and a file written
+    under other floors is refused: S is measured through the same objective the points are solved under.
     """
     if not st.curvature:
         return None, None
@@ -314,11 +349,12 @@ def profile_curvature(evaluate, x, J, names, st, store_dir, log=print):
     want = {"names": list(names), "step": st.curvature_step}
     if not os.path.exists(path):
         log(f"[profile] measuring the second derivative at the optimum ({2 * len(names)} evaluations)")
-        S = measure_curvature(evaluate, x, J, st.curvature_step)
+        S = measure_curvature(evaluate, x, J, st.curvature_step, lb, ub, log)
         os.makedirs(store_dir, exist_ok=True)
         tmp = f"{path}.{os.getpid()}.tmp"
         with open(tmp, "w") as fh:
-            json.dump({**want, "x": [float(v) for v in x], "second_order": S.tolist(), "column_norms": np.linalg.norm(J, axis=0).tolist()}, fh)
+            json.dump({**want, "x": [float(v) for v in x], "floors_sha256": floors, "second_order": S.tolist(),
+                       "column_norms": np.linalg.norm(J, axis=0).tolist()}, fh)
         try:
             os.link(tmp, path)               # the first side to measure it wins, as with the noise floor
         except FileExistsError:
@@ -327,8 +363,13 @@ def profile_curvature(evaluate, x, J, names, st, store_dir, log=print):
             os.remove(tmp)
     with open(path) as fh:
         saved = json.load(fh)
-    if {k: saved.get(k) for k in want} != want or not np.allclose(saved["x"], x, rtol=0, atol=ANCHOR_TOL):
-        raise RuntimeError(f"{path} was measured for another fit or step: use a new store")
+    differs = [k for k in want if saved.get(k) != want[k]]
+    if not np.allclose(saved["x"], x, rtol=0, atol=ANCHOR_TOL):
+        differs.append("x (the optimum)")
+    if floors is not None and saved.get("floors_sha256") is not None and saved["floors_sha256"] != floors:
+        differs.append("floors_sha256")
+    if differs:
+        raise RuntimeError(f"{path} was measured for another fit or step ({', '.join(differs)} differ): use a new store")
     S = np.array(saved["second_order"], float)
     G = J.T @ J
     log("[profile] second derivative at the optimum, true / J'J on the diagonal: "
@@ -548,7 +589,7 @@ def run(provider, names, bounds, scales, res_x, store_dir, side=None, recheck=Fa
         if out is None:
             raise RuntimeError("AMICI could not evaluate the objective at the optimum"
                                + (f": {failures[-1]}" if failures else ""))
-        profile_curvature(evaluate, xb, out[2], names, settings or PR.WalkSettings(), store_dir, log)
+        profile_curvature(evaluate, xb, out[2], names, settings if settings is not None else settings_from_env()[1], store_dir, log, lb, ub, stamp)
         rep = Fim.fim_report(out[2], names, scales, xb)
         for line in Fim.format_fim(rep, out[0]):
             log(line)
@@ -582,7 +623,7 @@ def run(provider, names, bounds, scales, res_x, store_dir, side=None, recheck=Fa
                 f"converged within noise (f differs by {measured['f_diff']:.2g})")
         else:
             log("[profile] gradient noise floor: the comparison evaluation failed; the fixed stall level stands in for it")
-    second, norms = profile_curvature(evaluate, xb, detail["J"], names, st0, store_dir, log)
+    second, norms = profile_curvature(evaluate, xb, detail["J"], names, st0, store_dir, log, lb, ub, stamp)
     if second is not None:
         # The predictor's half step makes up for J'J overshooting; with the missing term added the tangent is taken whole.
         tangent = PR.tangent_matrix(detail["J"], xb, lb, ub, extra=second)

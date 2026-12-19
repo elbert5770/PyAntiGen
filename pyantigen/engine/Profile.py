@@ -240,7 +240,9 @@ def ctl_errors(records, st: WalkSettings):
     """
     out = []
     for a, b in zip(records[:-1], records[1:]):
-        gain = max((b.dnll or 0.0) - (a.dnll or 0.0), 1e-3 * st.df_step)
+        if not (a.usable and b.usable):          # a hop to or from a point with no dnll says nothing about the profile's slope
+            continue
+        gain = max(b.dnll - a.dnll, 1e-3 * st.df_step)
         out.append(0.5 * math.log(st.df_step / gain))
     return out
 
@@ -566,7 +568,7 @@ def _branch_check(pr: ProfileProblem, k, direction, req, rec, st: WalkSettings, 
     new = box.solver.solve(req2)
     _check(req2, new)
     store.append("confirm", new)
-    if new.usable and (new.dnll < rec.dnll - st.confirm_tol or _preferred(new, rec, st)):
+    if new.usable and _preferred(new, rec, st):        # the lower of the two (both are upper bounds of the profile), or the settled one where the original is not
         say(f"the refit is lower: dnll {new.dnll:.4g} against {rec.dnll:.4g}")
         return new, pr
     return rec, pr

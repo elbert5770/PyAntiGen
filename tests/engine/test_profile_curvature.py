@@ -7,7 +7,7 @@ import json
 
 import numpy as np
 
-from pyantigen.engine import Profile as PR, Profile_amici as PA, Profile_lm as LM
+from pyantigen.engine import Profile as PR, Profile_amici as PA, Profile_lm as LM, Profile_record as P
 
 XS = np.zeros(3)
 NAMES = ["a", "b", "c"]
@@ -104,3 +104,47 @@ def test_settings_come_from_the_environment():
     assert st.curvature and st.stop_margin == 0.5 and st.newton_tol == 1e-3
     st = PA.settings_from_env({})[1]
     assert not st.curvature and st.stop_margin == 1.5 and st.newton_tol is None
+
+
+def test_measure_curvature_stays_inside_the_bounds():
+    seen = []
+
+    def watched(x):
+        seen.append(np.array(x, float))
+        return evaluate(x)
+
+    lb, ub = np.array([-10.0, 0.0, -10.0]), np.full(3, 10.0)                 # b sits on its lower bound
+    S = PA.measure_curvature(watched, XS, evaluate(XS)[2], 0.005, lb, ub)
+    assert all(np.all(x >= lb) and np.all(x <= ub) for x in seen)
+    assert np.allclose(S, S_TRUE, atol=0.05)                                 # one-sided at the bound: a little less exact
+
+
+def test_measure_curvature_leaves_a_parameter_it_cannot_evaluate_at_plain_gauss_newton():
+    lines = []
+
+    def failing(x):
+        return None if x[1] > 0.001 else evaluate(x)
+
+    S = PA.measure_curvature(failing, XS, evaluate(XS)[2], 0.005, log=lines.append)
+    assert np.allclose(S[1, :], 0.0) and np.allclose(S[:, 1], 0.0) and np.allclose(S, S.T)
+    assert any("not measured for parameter 1" in m for m in lines)
+
+
+def test_curvature_file_from_other_floors_is_refused(tmp_path):
+    st = PR.WalkSettings(curvature=True)
+    J = evaluate(XS)[2]
+    PA.profile_curvature(evaluate, XS, J, NAMES, st, str(tmp_path), lambda *_: None, floors="aaaa")
+    PA.profile_curvature(evaluate, XS, J, NAMES, st, str(tmp_path), lambda *_: None, floors="aaaa")
+    try:
+        PA.profile_curvature(evaluate, XS, J, NAMES, st, str(tmp_path), lambda *_: None, floors="bbbb")
+    except RuntimeError as exc:
+        assert "floors_sha256" in str(exc)
+    else:
+        raise AssertionError("a curvature file written under other floors was reused")
+
+
+def test_ctl_errors_skips_a_hop_to_or_from_a_point_without_dnll():
+    st = PR.WalkSettings(controlled=True)
+    pts = [P.PointRecord(param="a", x_fixed=float(i), dnll=d, verdict="converged" if d is not None else "failed")
+           for i, d in enumerate([0.0, 0.1, None, 0.5])]
+    assert len(PR.ctl_errors(pts, st)) == 1                                  # only 0.0 -> 0.1 counts; neither hop through the failed point does
