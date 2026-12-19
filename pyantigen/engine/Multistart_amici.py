@@ -158,7 +158,7 @@ def run_task(i, points, provider, bounds, scales, directory, options=None, deadl
     return rec
 
 
-def collect(directory, param_names, n_starts, cluster_radius=0.15, report_dnll=1.0, log=print):
+def collect(directory, param_names, n_starts, cluster_radius=0.15, report_dnll=1.0, log=print, model_name=None, opt_name=None):
     """Read every start, report, and write ``best.json`` and ``multistart_report.json``. Returns the report dict.
 
     Only converged starts compete; an unconverged or missing one is listed in ``unfinished.txt`` for relaunch. The report
@@ -213,7 +213,7 @@ def collect(directory, param_names, n_starts, cluster_radius=0.15, report_dnll=1
     _write(os.path.join(directory, "multistart_report.json"), report)
     try:
         from pyantigen.engine.Multistart_plot import plot_directory
-        log(f"[multistart] waterfall plot: {plot_directory(directory, n_starts=n_starts, dnll=report_dnll)}")
+        log(f"[multistart] waterfall plot: {plot_directory(directory, n_starts=n_starts, dnll=report_dnll, model_name=model_name, opt_name=opt_name)}")
     except Exception as exc:       # the plot is a convenience: a missing matplotlib must not fail the collect
         log(f"[multistart] waterfall plot not drawn ({type(exc).__name__}: {exc}); "
             f"draw it later with python -m pyantigen.engine.Multistart_plot {directory}")

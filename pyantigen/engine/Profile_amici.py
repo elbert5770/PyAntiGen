@@ -38,6 +38,7 @@ MODE_ENV = "PYANTIGEN_PROFILE_MODE"          # walk (default) | pins | fim | col
 ANCHOR_TOL = 1e-4                            # optimizer-space distance at which a refit is a different anchor
 BACKFILL_ENV = "PYANTIGEN_PROFILE_BACKFILL"  # converged points wanted inside the level on each side; 0 turns the last pass off
 NO_WIDEN_ENV = "PYANTIGEN_PROFILE_NO_WIDEN"  # comma-separated bounds the walk never widens: name, name:lower or name:upper (also the spec's profile_no_widen)
+CONTROLLED_ENV = "PYANTIGEN_PROFILE_CONTROLLED"          # 1: the controlled walk (WalkSettings.controlled: small first hop, PID hop size, points kept going while they improve)
 FIRST_HOP_ENV = "PYANTIGEN_PROFILE_FIRST_HOP"            # cap on the walk's first hop, in decades (WalkSettings.first_hop_max)
 POINT_EVALS_ENV = "PYANTIGEN_PROFILE_POINT_EVALS"        # evaluations per profile point (WalkSettings.point_max_evals, default 40)
 PLATEAU_ENV = "PYANTIGEN_PROFILE_PLATEAU"                # window, in evaluations, of the plateau stop of a profile point (WalkSettings.plateau_window; 0 = off)
@@ -49,6 +50,12 @@ POLISH_ENV = "PYANTIGEN_PROFILE_POLISH"                  # evaluations of the ti
 NOISE_SCALE = 0.01                                       # the factor on the AMICI tolerances of the comparison evaluation (noise floor) and of the polish
 NOISE_FILE = "noise_floor.json"
 FAILURE_VALUE = 1e10
+
+
+CURVATURE_ENV = "PYANTIGEN_PROFILE_CURVATURE"  # 1: measure the true second derivative at the optimum and use it (WalkSettings.curvature)
+CURVATURE_FILE = "curvature.json"
+STOP_MARGIN_ENV = "PYANTIGEN_PROFILE_STOP_MARGIN"  # the walk stops once dnll exceeds the level by this (WalkSettings.stop_margin)
+NEWTON_TOL_ENV = "PYANTIGEN_PROFILE_NEWTON_TOL"    # WalkSettings.newton_tol
 
 
 def side_from_env(n_params, env=None):
@@ -80,7 +87,7 @@ def settings_from_spec(declared):
 
 def settings_from_env(env=None, declared=None):
     """``(mode, WalkSettings)`` from the spec's *declared* ``profile_walk`` (:func:`settings_from_spec`), then ``PYANTIGEN_PROFILE_MODE``, ``..._PINS``,
-    ``..._BACKFILL``, ``..._NO_WIDEN``, ``..._FIRST_HOP``, ``..._POINT_EVALS``, ``..._PLATEAU*``, ``..._NOISE_FLOOR`` and ``..._POLISH``, which win."""
+    ``..._BACKFILL``, ``..._NO_WIDEN``, ``..._CONTROLLED``, ``..._FIRST_HOP``, ``..._POINT_EVALS``, ``..._PLATEAU*``, ``..._NOISE_FLOOR`` and ``..._POLISH``, which win."""
     env = os.environ if env is None else env
     mode = (env.get(MODE_ENV) or "walk").strip().lower()
     if mode not in ("walk", "pins", "fim", "collect"):
@@ -92,6 +99,8 @@ def settings_from_env(env=None, declared=None):
         st.backfill_points = int(env[BACKFILL_ENV])
     if env.get(NO_WIDEN_ENV, "").strip():
         st.no_widen = tuple(v.strip() for v in env[NO_WIDEN_ENV].split(",") if v.strip())
+    if env.get(CONTROLLED_ENV, "").strip():
+        st.controlled = env[CONTROLLED_ENV].strip().lower() in ("1", "true", "yes", "on")
     if env.get(FIRST_HOP_ENV, "").strip():
         st.first_hop_max = float(env[FIRST_HOP_ENV])
     if env.get(POINT_EVALS_ENV, "").strip():
@@ -109,6 +118,12 @@ def settings_from_env(env=None, declared=None):
         st.noise_floor = float(raw)
     if env.get(POLISH_ENV, "").strip():
         st.polish_evals = int(env[POLISH_ENV])
+    if env.get(CURVATURE_ENV, "").strip():
+        st.curvature = env[CURVATURE_ENV].strip().lower() in ("1", "true", "yes", "on")
+    if env.get(STOP_MARGIN_ENV, "").strip():
+        st.stop_margin = float(env[STOP_MARGIN_ENV])
+    if env.get(NEWTON_TOL_ENV, "").strip():
+        st.newton_tol = float(env[NEWTON_TOL_ENV])
     return mode, st
 
 
@@ -267,6 +282,99 @@ def write_noise_floor(store_dir, measured):
         pass
     finally:
         os.remove(tmp)
+
+
+def measure_curvature(evaluate, x, J, h, lb=None, ub=None, log=None):
+    """``S = H - J'J`` at *x*: H is the central difference of the gradient ``J'r`` at ``x_k +- h`` for every k (two evaluations each), symmetrized.
+
+    With bounds *lb*, *ub* (optimizer space) the two points of a parameter are clamped into them and the difference is divided by the spacing actually
+    used, so a parameter on or within *h* of a bound is differenced one-sided (from the gradient at *x* itself, one extra evaluation made the first time it is
+    needed) and the objective is never asked for outside the box. A parameter whose evaluation fails, or that has no room (``lb == ub``), gets no second-order
+    term (its row and column of S are zero: plain Gauss-Newton there) and is named in *log*; the other parameters are measured as usual.
+    """
+    say = log or (lambda *_: None)
+    x = np.asarray(x, float)
+    J = np.asarray(J, float)
+    n = len(x)
+    lo_b = np.full(n, -np.inf) if lb is None else np.asarray(lb, float)
+    hi_b = np.full(n, np.inf) if ub is None else np.asarray(ub, float)
+    H = np.zeros((n, n))
+    unknown = []
+    at_x = {}
+
+    def gradient(xx, k):
+        if xx[k] == x[k]:                                  # clamped onto the optimum itself: the gradient there, evaluated once
+            if "g" not in at_x:
+                out = evaluate(x.copy())
+                at_x["g"] = None if out is None else out[2].T @ out[1]
+            return at_x["g"]
+        out = evaluate(xx)
+        return None if out is None else out[2].T @ out[1]
+
+    for k in range(n):
+        hi, lo = min(x[k] + h, hi_b[k]), max(x[k] - h, lo_b[k])
+        if not hi > lo:
+            unknown.append(f"{k} (no room between its bounds)")
+            continue
+        g = []
+        for target in (hi, lo):
+            xx = x.copy()
+            xx[k] = target
+            g.append(gradient(xx, k))
+        if g[0] is None or g[1] is None:
+            unknown.append(f"{k} (the objective could not be evaluated at x[{k}] = {(hi if g[0] is None else lo):+.6g})")
+            continue
+        H[:, k] = (g[0] - g[1]) / (hi - lo)
+    S = 0.5 * (H + H.T) - J.T @ J
+    for entry in unknown:
+        k = int(entry.split()[0])
+        S[k, :] = 0.0
+        S[:, k] = 0.0
+    if unknown:
+        say("[profile] curvature not measured for parameter " + "; ".join(unknown) + ": plain Gauss-Newton there")
+    return S
+
+
+def profile_curvature(evaluate, x, J, names, st, store_dir, log=print, lb=None, ub=None, floors=None):
+    """``(S, column norms of J)`` for ``st.curvature``, measured once per profile and kept in ``curvature.json``; ``(None, None)`` when not asked for.
+
+    Array tasks that start together would each measure it; a ``fim`` run of the profile first (``PYANTIGEN_PROFILE_MODE=fim``) writes it for all of them.
+    *lb*, *ub* keep the measurement inside the declared box (see :func:`measure_curvature`). *floors* (the floors stamp) is stored with the file, and a file written
+    under other floors is refused: S is measured through the same objective the points are solved under.
+    """
+    if not st.curvature:
+        return None, None
+    J = np.asarray(J, float)
+    path = os.path.join(store_dir, CURVATURE_FILE)
+    want = {"names": list(names), "step": st.curvature_step}
+    if not os.path.exists(path):
+        log(f"[profile] measuring the second derivative at the optimum ({2 * len(names)} evaluations)")
+        S = measure_curvature(evaluate, x, J, st.curvature_step, lb, ub, log)
+        os.makedirs(store_dir, exist_ok=True)
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w") as fh:
+            json.dump({**want, "x": [float(v) for v in x], "floors_sha256": floors, "second_order": S.tolist(),
+                       "column_norms": np.linalg.norm(J, axis=0).tolist()}, fh)
+        try:
+            os.link(tmp, path)               # the first side to measure it wins, as with the noise floor
+        except FileExistsError:
+            pass
+        finally:
+            os.remove(tmp)
+    with open(path) as fh:
+        saved = json.load(fh)
+    differs = [k for k in want if saved.get(k) != want[k]]
+    if not np.allclose(saved["x"], x, rtol=0, atol=ANCHOR_TOL):
+        differs.append("x (the optimum)")
+    if floors is not None and saved.get("floors_sha256") is not None and saved["floors_sha256"] != floors:
+        differs.append("floors_sha256")
+    if differs:
+        raise RuntimeError(f"{path} was measured for another fit or step ({', '.join(differs)} differ): use a new store")
+    S = np.array(saved["second_order"], float)
+    G = J.T @ J
+    log("[profile] second derivative at the optimum, true / J'J on the diagonal: "
+        + ", ".join(f"{n} {(G[i, i] + S[i, i]) / max(G[i, i], 1e-30):.2f}" for i, n in enumerate(names)))
+    return S, np.array(saved["column_norms"], float)
 
 
 def side_settings(st, k, nf_per=None, weak=()):
@@ -481,6 +589,7 @@ def run(provider, names, bounds, scales, res_x, store_dir, side=None, recheck=Fa
         if out is None:
             raise RuntimeError("AMICI could not evaluate the objective at the optimum"
                                + (f": {failures[-1]}" if failures else ""))
+        profile_curvature(evaluate, xb, out[2], names, settings if settings is not None else settings_from_env()[1], store_dir, log, lb, ub, stamp)
         rep = Fim.fim_report(out[2], names, scales, xb)
         for line in Fim.format_fim(rep, out[0]):
             log(line)
@@ -514,6 +623,14 @@ def run(provider, names, bounds, scales, res_x, store_dir, side=None, recheck=Fa
                 f"converged within noise (f differs by {measured['f_diff']:.2g})")
         else:
             log("[profile] gradient noise floor: the comparison evaluation failed; the fixed stall level stands in for it")
+    second, norms = profile_curvature(evaluate, xb, detail["J"], names, st0, store_dir, log, lb, ub, stamp)
+    if second is not None:
+        # The predictor's half step makes up for J'J overshooting; with the missing term added the tangent is taken whole.
+        tangent = PR.tangent_matrix(detail["J"], xb, lb, ub, extra=second)
+        st0 = dataclasses.replace(st0, tangent_damping=1.0)
+    lm_more = {} if st0.newton_tol is None else {"newton_tol": st0.newton_tol}
+    if second is not None:
+        lm_more.update(second_order=tuple(map(tuple, second.tolist())), column_norms=tuple(norms.tolist()))
     weak = weak_directions(detail["J"], st0.weak_eig, st0.weak_load) if st0.weak_defaults else set()
     if weak:
         log(f"[profile] parameters on a weak direction of the Fisher information: {', '.join(names[i] for i in sorted(weak))} "
@@ -526,7 +643,8 @@ def run(provider, names, bounds, scales, res_x, store_dir, side=None, recheck=Fa
         st = side_settings(st0, k, nf_per, weak)
         solver = LM.LmSolver(evaluate, names, scales, lb, ub, floors_sha256=stamp, log=None, evaluate_tight=evaluate_tight,
                              settings=LM.LmSettings(plateau_window=st.plateau_window, plateau_tol=st.plateau_tol, plateau_pg=st.plateau_pg,
-                                                    noise_pg=st.noise_floor, polish_evals=st.polish_evals, polish_pg=st.polish_pg))
+                                                    noise_pg=st.noise_floor, polish_evals=st.polish_evals, polish_pg=st.polish_pg,
+                                                    **lm_more))
         pr = PR.ProfileProblem(names=list(names), lb=lb, ub=ub, best_x=xb, anchor_nll=f0, solver=solver, best_value=to_lin,
                                sd_first=sd, floors_sha256=stamp, tangent=tangent)
         tag = tag_of(k, d, mode)

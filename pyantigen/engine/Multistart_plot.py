@@ -93,20 +93,32 @@ def draw(path, rows, missing=(), dnll=1.0, title=None):
     return path
 
 
-def plot_directory(directory, out=None, n_starts=None, dnll=1.0, title=None):
-    """Read the starts in *directory*, draw the waterfall to *out* (default ``<directory>/waterfall.png``), return the path."""
+def waterfall_filename(model_name=None, opt_name=None):
+    """Default waterfall filename: ``<model_name>_<opt_name>_waterfall.png`` when given, else ``waterfall.png``."""
+    parts = [str(p).strip().replace(os.sep, "_").replace(" ", "_") for p in (model_name, opt_name) if p and str(p).strip()]
+    return "_".join(parts + ["waterfall"]) + ".png"
+
+
+def plot_directory(directory, out=None, n_starts=None, dnll=1.0, title=None, model_name=None, opt_name=None):
+    """Read the starts in *directory*, draw the waterfall to *out* (default ``<directory>/<model>_<opt>_waterfall.png`` or ``waterfall.png``), return the path."""
     rows, missing = waterfall_rows(read_starts(directory), n_starts)
-    return draw(out or os.path.join(directory, "waterfall.png"), rows, missing, dnll, title)
+    fname = waterfall_filename(model_name, opt_name)
+    if title is None and (model_name or opt_name):
+        label = " — ".join(str(p).strip() for p in (model_name, opt_name) if p and str(p).strip())
+        title = f"{label} (multi-start waterfall)"
+    return draw(out or os.path.join(directory, fname), rows, missing, dnll, title)
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("directory", help="the multistart directory holding start_<i>.json")
-    ap.add_argument("--out", default=None, help="output file (default: <directory>/waterfall.png)")
+    ap.add_argument("--out", default=None, help="output file (default: <directory>/[<model>_<opt>_]waterfall.png)")
     ap.add_argument("--dnll", type=float, default=1.0, help="same-optimum tolerance drawn as a dashed line")
     ap.add_argument("--n-starts", type=int, default=None, help="the spec's n_starts, to name starts with no result")
+    ap.add_argument("--model-name", default=None, help="project/model name to include in the default filename and title")
+    ap.add_argument("--opt-name", default=None, help="optimization name to include in the default filename and title")
     a = ap.parse_args(argv)
-    print(f"waterfall written to {plot_directory(a.directory, a.out, a.n_starts, a.dnll)}")
+    print(f"waterfall written to {plot_directory(a.directory, a.out, a.n_starts, a.dnll, model_name=a.model_name, opt_name=a.opt_name)}")
 
 
 if __name__ == "__main__":

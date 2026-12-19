@@ -97,11 +97,30 @@ class WalkSettings:
     noise_floor_mode: str = "measure"       # "measure": Profile_amici.run measures the floor at the optimum (two evaluations at different solver tolerances); "off": it does not
     polish_evals: int = 0           # 0: off. Evaluations of a tighter-tolerance polish of a point that stopped under ``polish_pg`` above the noise floor (Profile_lm.LmSettings.polish_evals)
     polish_pg: float = 0.5
+    curvature: bool = False         # Profile_amici.run: measure the true second derivative at the optimum (2 evaluations per parameter); J'J leaves out sum r d2r, and for a
+                                    # parameter the others can compensate (the microglia dwell time) that can be nearly all of its curvature. Used by the predictor and,
+                                    # as the start of a secant estimate, by every point's solver (LmSettings.second_order)
+    curvature_step: float = 0.005   # ... by central differences of J'r this far either side (optimizer space)
+    newton_tol: Optional[float] = None      # a point is converged when the predicted gain still to be had is under this (nats); None: LmSettings.newton_tol
     weak_defaults: bool = True      # Profile_amici.run: a side whose parameter loads on a weak FIM direction gets ``weak_first_hop`` and ``weak_plateau_window`` unless set
     weak_eig: float = 1e-6          # ... "weak": an eigenvalue of J'J under this times the largest
     weak_load: float = 0.1          # ... "loads": the parameter's squared component on those eigenvectors, summed, is at least this
     weak_first_hop: float = 0.15    # ... the cap on the first hop (decades) for such a side when ``first_hop_max`` is None
     weak_plateau_window: int = 20   # ... the plateau window for such a side when ``plateau_window`` is 0
+    controlled: bool = False        # the controlled walk (see :func:`plan_step_controlled`): a small first hop, a PID on the hop size, speculative points that are kept going while they improve
+    ctl_first_sd: float = 0.2       # ... first hop: this many Wald sd (a quadratic profile rises 0.5 (h / sd)^2: 0.02 nats at 0.2, against 8 at the default walk's 4) ...
+    ctl_first_hop: float = 0.1      # ... and at most this many "decades" (``_unit``)
+    ctl_kp: float = 0.2             # ... PID (incremental form, on log hop) gains; the error is 0.5 log(df_step / dnll gained by the last hop): a hop of h gains about h^p, p from 1 to 2: Ki 1 is Newton for p = 1, 0.5 for p = 2 (a quadratic profile gains more per hop the further out it is, so the feedback lags and the gain runs to about 1.5 x the target at the end)
+    ctl_ki: float = 1.0
+    ctl_kd: float = 0.05
+    ctl_grow: float = 2.0           # ... the hop grows at most this factor per point ...
+    ctl_shrink: float = 0.25        # ... and shrinks to at most this fraction (the hop actually taken is what the next error is read from, so a clipped step cannot wind the controller up)
+    ctl_probe_evals: int = 12       # ... a point gets this many evaluations first (a probe) ...
+    ctl_chunk_evals: int = 20       # ... and, while it ran out of evaluations without settling and is still gaining, this many more at a time ...
+    ctl_total_evals: int = 100      # ... up to this many in all, or until a chunk gains nothing; then the hop is halved from the last settled point as with ``adaptive_hop``
+    ctl_max_halvings: int = 8       # ... at most this many times in a row
+    ctl_optimum_bound: bool = True  # ... a point within ``settle_pg`` nats of the optimum counts as settled whatever its projected gradient: the profile is at least 0 (the optimum is the lowest point of every profile), so such a point is within that of the profile
+    ctl_branch_jump: float = 1.0    # a point whose nuisance moved this many "decades" from the start it was given is refitted once inside a box of this half-width around that start (0: never)
     fill_seconds: Optional[float] = None    # fill: stop inserting after this many seconds (None: the task's own deadline only)
 
     @property
@@ -199,6 +218,8 @@ class MemoryStore:
 
 def plan_step(records, best_xk, sd_first, st: WalkSettings, unit=1.0):
     """Size of the next step (optimizer space, positive) from the points so far (index 0 is the optimum)."""
+    if st.controlled:
+        return plan_step_controlled(records, sd_first, st, unit)
     last = records[-1]
     d = abs(last.x_fixed - best_xk)
     if len(records) == 1:
@@ -210,7 +231,42 @@ def plan_step(records, best_xk, sd_first, st: WalkSettings, unit=1.0):
     return float(np.clip(h, st.h_min, min(st.h_max, 3.0 * max(d - d_prev, st.h_min))))
 
 
-def tangent_matrix(J, x, lb, ub, ridge=1e-9, tol=BOUND_TOL):
+def ctl_errors(records, st: WalkSettings):
+    """Controller error after each hop of *records* (the optimum first): ``0.5 log(df_step / dnll gained)``, positive when the hop gained too little.
+
+    A hop of size h from distance d gains about c (2 d h + h^2) on a quadratic profile, so the log of the gain moves by 1 to 2 times the log of the hop: the 0.5 is the
+    exponent of the steep case, and the integral gain of 0.5 then closes the gap in one step. The gain is floored at 1e-3 of the target (a hop that gained nothing,
+    or lost, is "grow as fast as allowed").
+    """
+    out = []
+    for a, b in zip(records[:-1], records[1:]):
+        if not (a.usable and b.usable):          # a hop to or from a point with no dnll says nothing about the profile's slope
+            continue
+        gain = max(b.dnll - a.dnll, 1e-3 * st.df_step)
+        out.append(0.5 * math.log(st.df_step / gain))
+    return out
+
+
+def plan_step_controlled(records, sd_first, st: WalkSettings, unit=1.0):
+    """Size of the next hop of the controlled walk (optimizer space, positive) from the settled points so far (index 0 is the optimum).
+
+    First hop: ``ctl_first_sd`` x the Wald sd (0.2: a quadratic profile gains 0.02 nats), at most ``ctl_first_hop`` decades. After that an incremental PID on log h with the error of :func:`ctl_errors`:
+    ``log h' = log h + Kp (e1 - e2) + Ki e1 + Kd (e1 - 2 e2 + e3)`` (e1 the error of the last hop), limited to a growth of ``ctl_grow`` and a shrink of ``ctl_shrink``
+    per point and to [h_min, h_max]. Everything is read from the records, so a relaunch continues with the same controller state; the hop actually taken is what
+    the next error is read from, so a hop that was cut (a halving after a point that did not settle, the crossing) does not wind the integral up.
+    """
+    if len(records) == 1:
+        sd = sd_first if sd_first is not None else st.h_min
+        return float(np.clip(min(st.ctl_first_sd * sd, st.ctl_first_hop * unit), st.h_min, st.h_max))
+    e = ctl_errors(records, st)
+    e1, e2, e3 = e[-1], (e[-2] if len(e) > 1 else 0.0), (e[-3] if len(e) > 2 else 0.0)
+    dlog = st.ctl_kp * (e1 - e2) + st.ctl_ki * e1 + st.ctl_kd * (e1 - 2.0 * e2 + e3)
+    dlog = float(np.clip(dlog, math.log(st.ctl_shrink), math.log(st.ctl_grow)))
+    h_last = abs(records[-1].x_fixed - records[-2].x_fixed)
+    return float(np.clip(h_last * math.exp(dlog), st.h_min, st.h_max))
+
+
+def tangent_matrix(J, x, lb, ub, ridge=1e-9, tol=BOUND_TOL, extra=None):
     """Direction in which the nuisance parameters move when parameter *k* is moved away from the optimum, for every k: an n x n matrix T, column k.
 
     From the Gauss-Newton Hessian H = J'J at the optimum (J the residual Jacobian in the optimizer space): minimizing 0.5 d'H d over the nuisance
@@ -222,6 +278,8 @@ def tangent_matrix(J, x, lb, ub, ridge=1e-9, tol=BOUND_TOL):
     J = np.asarray(J, float)
     x = np.asarray(x, float)
     H = J.T @ J
+    if extra is not None:
+        H = H + np.asarray(extra, float)       # the second-order term (n x n)
     n = len(x)
     free = ~(((x - np.asarray(lb, float)) <= tol) | ((np.asarray(ub, float) - x) <= tol))
     T = np.zeros((n, n))
@@ -365,18 +423,27 @@ def _solve_widening(cur: ProfileProblem, pr: ProfileProblem, req, store, st: Wal
     return rec, cur
 
 
-def _walk_points(store, kind):
-    """The walk's records, each replaced by the lowest ``confirm`` record at its value (the walk's order is kept)."""
+def _preferred(new, old, st=None):
+    """*new* replaces *old* at the same value: it is lower, or (with *st*) no higher but settled where *old* is not (a continuation that converged at the dnll its probe stopped at)."""
+    if not new.usable:
+        return False
+    if not old.usable or new.dnll < old.dnll:
+        return True
+    return st is not None and new.dnll <= old.dnll + 1e-6 and _settled(new, st) and not _settled(old, st)
+
+
+def _walk_points(store, kind, st=None):
+    """The walk's records, each replaced by the best ``confirm`` record at its value (the walk's order is kept): the lowest, a settled one over an unsettled at the same dnll."""
     better = {}
     for c in store.read("confirm"):
         if c.usable:
             key = round(c.x_fixed, 12)
-            if key not in better or c.dnll < better[key].dnll:
+            if key not in better or _preferred(c, better[key], st):
                 better[key] = c
     out = []
     for r in store.read(kind):
         c = better.get(round(r.x_fixed, 12))
-        out.append(c if c is not None and r.usable and c.dnll < r.dnll else r)
+        out.append(c if c is not None and r.usable and _preferred(c, r, st) else r)
     return out
 
 
@@ -390,7 +457,7 @@ def _confirm_end(cur: ProfileProblem, base: ProfileProblem, k, direction, pts, s
     """
     last, prev = pts[-1], pts[-2]
     key = round(last.x_fixed, 12)
-    if any(round(c.x_fixed, 12) == key for c in store.read("confirm")):
+    if any(round(c.x_fixed, 12) == key and not str(c.source or "").startswith(("cont", "branch")) for c in store.read("confirm")):
         return None, cur
     n = len(pts) - 1
     xm = 0.5 * (prev.x_fixed + last.x_fixed)
@@ -418,7 +485,11 @@ def _confirm_end(cur: ProfileProblem, base: ProfileProblem, k, direction, pts, s
 
 
 def _settled(rec, st):
-    return rec.source == "optimum" or rec.settled(st.settle_pg)
+    if rec.source == "optimum" or rec.settled(st.settle_pg):
+        return True
+    # A point this close to the optimum is within its own dnll of the profile (the optimum is the lowest point of every profile), whatever its projected gradient, which in a
+    # flat direction is weighted by a large sd and says 0.1 nats at a dnll of 0.003 (stored microglia profile: 14 of the 15 points under 0.1 sd, 40 evaluations each).
+    return bool(st.controlled and st.ctl_optimum_bound and rec.usable and -st.settle_pg <= rec.dnll <= st.settle_pg)
 
 
 def _chain(pts, st):
@@ -436,6 +507,73 @@ def _tries(pts, last, st):
     return pts[i + 1:]
 
 
+def _halvings(st):
+    return st.ctl_max_halvings if st.controlled else st.max_halvings
+
+
+def _keep_going(pr: ProfileProblem, base: ProfileProblem, req, rec, st: WalkSettings, store, deadline, say):
+    """The controlled walk's speculative point: a record that ran out of evaluations in its probe is continued, from where it stopped, while it is still gaining.
+
+    Only a point that ran out of evaluations (``budget``) is continued: a solver that gave up (no model decrease, a runaway damping) reproduces itself from the same
+    vector. Each chunk must gain more than ``plateau_tol`` nats or cut the projected gradient by a tenth, or the point is given up; ``ctl_total_evals`` bounds the
+    whole. The projected gradient says nothing about the branch (the points on the dwell-off branch of the microglia profile have a median of 0.016 nats, the ones on
+    the continuation 0.12): that is :func:`_branch_check`'s job, which runs before this. The continuations go to the ``confirm`` records (``cont:<n>:<j>``), which
+    the walk reads in place of the probe when they are lower; the best record is returned.
+    """
+    total, j = int(rec.evals or 0), 0
+    while rec.usable and not _settled(rec, st) and total < st.ctl_total_evals and rec.status(st.settle_pg) == "budget":
+        j += 1
+        chunk = max(1, min(st.ctl_chunk_evals, st.ctl_total_evals - total))
+        say(f"{req.param} x = {req.x_fixed:.5g}: not settled after {total} evaluations (dnll {rec.dnll:.4g}, pg {rec.pg if rec.pg is not None else float('nan'):.3g}); {chunk} more")
+        req2 = pr.request(req.param_idx, req.x_fixed, rec.x, req.direction, anchor_x=req.anchor_x, deadline=deadline, max_evals=chunk,
+                          source=f"cont:{req.source}:{j}")
+        new, pr = _solve_widening(pr, base, req2, store, st, say)
+        _check(req2, new)
+        store.append("confirm", new)
+        total += int(new.evals or 0)
+        if not new.usable:
+            break
+        progress = (rec.nll - new.nll) > st.plateau_tol or (new.pg is not None and rec.pg is not None and new.pg < 0.9 * rec.pg) or (_settled(new, st) and not _settled(rec, st))
+        if _preferred(new, rec, st):
+            rec = new
+        if not progress:
+            break
+    return rec, pr
+
+
+def _branch_check(pr: ProfileProblem, k, direction, req, rec, st: WalkSettings, store, deadline, say):
+    """A point whose nuisance parameters moved ``ctl_branch_jump`` "decades" or more from the start it was given is fitted once more inside a box around that start.
+
+    A jump that size for a hop of a tenth of a decade is the fit leaving the continuation of the profile for another minimum of the nuisance problem (the
+    microglia dwell time: 8 decades down at a profile's first hop, a nat above the profile for every point that followed, because the next points start from it). The
+    refit starts at the start the point was given and may move each nuisance by at most ``ctl_branch_jump`` decades from it (the box is the solver's own bounds
+    narrowed, used for this one solve: the side's bounds are not touched). It goes to the ``confirm`` records (``branch:<n>``); the lower of the two is returned.
+    """
+    if st.ctl_branch_jump <= 0 or not rec.usable or rec.x is None or not hasattr(pr.solver, "with_bounds"):
+        return rec, pr
+    x0 = np.asarray(req.x_start, float)
+    units = np.array([_unit(pr, i) for i in range(len(x0))])
+    moved = np.abs(np.asarray(rec.x, float) - x0) / units
+    moved[k] = 0.0
+    if float(moved.max()) < st.ctl_branch_jump:
+        return rec, pr
+    lo = np.maximum(pr.lb, x0 - st.ctl_branch_jump * units)
+    hi = np.minimum(pr.ub, x0 + st.ctl_branch_jump * units)
+    lo[k], hi[k] = pr.lb[k], pr.ub[k]
+    box = _with_bounds(pr, lo, hi)
+    say(f"{req.param} x = {req.x_fixed:.5g}: {pr.names[int(moved.argmax())]} moved {float(moved.max()):.3g} decades from its start; refitting inside a box of "
+        f"+-{st.ctl_branch_jump:g} around it")
+    req2 = box.request(req.param_idx, req.x_fixed, np.clip(x0, lo, hi), direction, anchor_x=req.anchor_x, deadline=deadline, max_evals=st.point_max_evals,
+                       source=f"branch:{req.source}")
+    new = box.solver.solve(req2)
+    _check(req2, new)
+    store.append("confirm", new)
+    if new.usable and _preferred(new, rec, st):        # the lower of the two (both are upper bounds of the profile), or the settled one where the original is not
+        say(f"the refit is lower: dnll {new.dnll:.4g} against {rec.dnll:.4g}")
+        return new, pr
+    return rec, pr
+
+
 def walk(pr: ProfileProblem, k, direction, st: WalkSettings = None, store=None, deadline=None, log=None, kind="profile"):
     """Walk from the optimum in *direction* (+1 / -1). Returns ``(records, reason)``; reason None means out of time.
 
@@ -449,7 +587,7 @@ def walk(pr: ProfileProblem, k, direction, st: WalkSettings = None, store=None, 
     say = log or (lambda *_: None)
     if store.done(kind):
         return store.read(kind), store.done(kind)
-    pts = _walk_points(store, kind)
+    pts = _walk_points(store, kind, st)
     if not pts:
         pts = [_optimum_record(pr, k)]
         store.append(kind, pts[0])
@@ -478,7 +616,7 @@ def walk(pr: ProfileProblem, k, direction, st: WalkSettings = None, store=None, 
             reason = "point could not be evaluated"
         elif len(chain) > 1 and abs(last.x_fixed - stop_at) < 1e-9:
             reason = f"open: {st.max_decades:g} decades from the optimum reached without a crossing"
-        elif tries and (len(tries) > st.max_halvings or 0.5 * abs(tries[-1].x_fixed - last.x_fixed) < st.h_min):
+        elif tries and (len(tries) > _halvings(st) or 0.5 * abs(tries[-1].x_fixed - last.x_fixed) < st.h_min):
             if not tries[-1].usable:
                 reason = "point could not be evaluated"
             else:
@@ -499,7 +637,7 @@ def walk(pr: ProfileProblem, k, direction, st: WalkSettings = None, store=None, 
             x_init = np.clip(x_prev, pr.lb, pr.ub)
             x_init[k] = val
         req = pr.request(k, val, x_init, direction, anchor_x=tuple(x_prev), deadline=deadline,
-                         max_evals=st.point_max_evals, source=f"walk:{len(pts)}")
+                         max_evals=min(st.ctl_probe_evals, st.point_max_evals) if st.controlled else st.point_max_evals, source=f"walk:{len(pts)}")
         say(f"{pr.names[k]} point {len(pts)}: x = {val:.5g} (step {val - last.x_fixed:+.4g})")
         try:
             rec, pr = _solve_widening(pr, base, req, store, st, say)
@@ -508,6 +646,14 @@ def walk(pr: ProfileProblem, k, direction, st: WalkSettings = None, store=None, 
             return pts, None
         _check(req, rec)
         store.append(kind, rec)
+        if st.controlled:
+            try:
+                rec, pr = _branch_check(pr, k, direction, req, rec, st, store, deadline, say)
+                rec, pr = _keep_going(pr, base, req, rec, st, store, deadline, say)
+            except OutOfTime:
+                say("deadline reached; exiting to be continued")
+                pts.append(rec)
+                return pts, None
         pts.append(rec)
         say(f"{pr.names[k]} point {len(pts) - 1}: dnll {rec.dnll if rec.dnll is not None else float('nan'):.4f} "
             f"{rec.verdict} ({rec.reason}); {rec.evals} evals")
@@ -786,7 +932,8 @@ def densify(pr: ProfileProblem, k, direction, st: WalkSettings = None, store=Non
                       key=lambda q: direction * q.x_fixed)
 
     def widest(pts):
-        end = next((i for i, q in enumerate(pts) if i > 0 and q.dnll > st.level), None)
+        # A point within fill_tol under the level is the crossing as far as fill is concerned: nothing past it is inside the curve.
+        end = next((i for i, q in enumerate(pts) if i > 0 and q.dnll >= st.level - st.fill_tol), None)
         if end is None:
             return None
         # A gap too narrow to subdivide usefully is a jump in dnll between neighbouring values, not a hole: bisecting it only
@@ -914,11 +1061,20 @@ def recheck(pr: ProfileProblem, k, direction, st: WalkSettings = None, store=Non
     """Refit every walk point from other starts (itself, the previous, then the next point), keeping the lowest nll.
 
     With ``PYANTIGEN_PROFILE_RECHECK=rewalk`` the pass is :func:`pyantigen.engine.Profile_rewalk.rewalk` instead: a warm re-walk in small steps of a
-    side whose crossing the standard passes left unresolved, box-limited or behind a gap.
+    side whose crossing the standard passes left unresolved, box-limited or behind a gap. ``continue`` is :func:`pyantigen.engine.Profile_continue.continue_capped` (every
+    point that stopped on the evaluation cap, whatever file it is in, refitted from its own best vector) and ``polish`` is :func:`pyantigen.engine.Profile_polish.polish`
+    (the unconverged points near the level re-solved from their neighbours' vectors). :mod:`pyantigen.engine.Profile_rounds` says which one a side needs.
     """
-    if os.environ.get("PYANTIGEN_PROFILE_RECHECK") == "rewalk":
+    mode = os.environ.get("PYANTIGEN_PROFILE_RECHECK")
+    if mode == "rewalk":
         from pyantigen.engine.Profile_rewalk import rewalk
         return rewalk(pr, k, direction, st, store, deadline, log, walk_kind)
+    if mode == "continue":
+        from pyantigen.engine.Profile_continue import continue_capped
+        return continue_capped(pr, k, direction, st, store, deadline, log, walk_kind)
+    if mode == "polish":
+        from pyantigen.engine.Profile_polish import polish
+        return polish(pr, k, direction, st, store, deadline, log, walk_kind)
     st = st or WalkSettings()
     store = store or MemoryStore()
     say = log or (lambda *_: None)
