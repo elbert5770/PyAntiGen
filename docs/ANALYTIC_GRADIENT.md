@@ -7,7 +7,7 @@ schedule exactly as it was.
 ## `schedule_bounds`: keep the box inside the region the schedule can be integrated in
 
 A schedule can only be integrated while its switches keep their order (`InputSchedule.validate`):
-in the SILK hour `0 < t_CSFdraw < V_LP/Q_CSF < 1`. A parameter set where they cross is a failed
+in the sampling hour `0 < t_CSFdraw < V_LP/Q_CSF < 1`. A parameter set where they cross is a failed
 evaluation, and a gradient method reads the failure as a cliff. Before the first evaluation the
 optimizer checks the bounds of every fitted parameter that moves a switch time against each
 simulation's schedule (`InputSchedule.check_box`: the corners of the box, the starting point, and
@@ -45,7 +45,7 @@ A problem it cannot handle stops the run before any fit (`Multistart.GradientSet
 | key | default | meaning |
 | --- | --- | --- |
 | `rtol`, `atol` | 1e-10, 1e-12 | AMICI's tolerances (state and sensitivities) |
-| `max_steps` | 2 000 000 | AMICI step cap; the 10 000 h pre-equilibration of SILK needs it |
+| `max_steps` | 2 000 000 | AMICI step cap; the 10 000 h pre-equilibration of a labeling study needs it |
 | `rel_step` | 1e-5 | step of the loss differentiation (below) |
 | `cache_dir` | `<plot_path>/amici_models` | compiled models; one directory per distinct model |
 | `seed` | none | `{state: amount}` given to AMICI at the start of every run, on top of the model's own initial state (see "A model that starts at zero") |
@@ -77,7 +77,7 @@ convergence.
 Where the two differ, the gradient follows the engine:
 
 * **RoadRunner's `reset()` re-derives a species' initial assignment from the current parameters but not a
-  parameter's.** A parameter defined by an initial assignment from a fitted one (SILK's `Q_glymph = Q_CSF`,
+  parameter's.** A parameter defined by an initial assignment from a fitted one (`Q_out = Q_in`,
   `Q_SN = Q_CSF*f_SN`) keeps the value it had when the model was built while the optimizer moves `Q_CSF`.
   The AMICI model gets those parameters as plain numbers at the engine's values
   (`freeze_stale_assignments`); a schedule input among them keeps its stale starting value when it
@@ -103,7 +103,7 @@ not differentiate, so the same model integrates without complaint. Give the stat
 amount, in AMICI only:
 
 ```python
-optimizer_kwargs = {"analytic_gradient": {"seed": {"AB40_BrainISF": 1e-12, "AB42_BrainISF": 1e-12}}}
+optimizer_kwargs = {"analytic_gradient": {"seed": {"A_Central": 1e-12, "B_Central": 1e-12}}}
 ```
 
 Read the AMICI log for the names: it lists the first states and rates that were NaN. The effect on the
@@ -116,7 +116,7 @@ dynamics read them.
 
 * Time points: the loss is differentiated at the data times and the ends of the tracked window; the
   engine interpolates a dense grid linearly between them. The two differ by the interpolation error
-  (a few 1e-4 of the gradient's scale on SILK).
+  (a few 1e-4 of the gradient's scale on a large model).
 * The fitted parameters must reach the model through plain parameters (constants without rule or
   initial assignment) or hooks onto them. A fitted species initial value, or a parameter with an initial
   assignment, is refused with a message naming it.
@@ -127,11 +127,11 @@ dynamics read them.
   sigmas as `evaluate_nll_fixed(frozen_sigmas=...)` does (without it the gradient is off by 10 to 30% away from the fit);
   `freeze_sigmas(None)` releases them. Nothing calls it yet.
 * Cost: the gradient costs one AMICI forward-sensitivity run, which grows with the number of
-  parameters it differentiates. On SILK, 8 parameters: about 1.2 s a gradient against 9 objective
+  parameters it differentiates. On a large model with 8 parameters: about 1.2 s a gradient against 9 objective
   evaluations (about 1.4 s) for forward differences; with all 48 parameters AMICI needs about 40 s a
   gradient against about 8 s for 49 evaluations. The case for it is a gradient without the noise of the
   integrator tolerance and without a step to choose, not speed at every size. Fit only the parameters
   that need fitting: the model is compiled for exactly those.
 
-Checks on the real SILK model are in the examples repository,
+Checks on a real large model are in the examples repository,
 `Projects/Elbert_2022_PyAntiGen_v4/Checks/wsl/fit_gradient.py`.

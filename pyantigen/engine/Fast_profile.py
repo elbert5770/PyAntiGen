@@ -97,7 +97,7 @@ REPORT_FILENAME = "fast_profile.json"
 
 # Evaluations per round. Nelder-Mead needs n+1 to build its simplex, so a
 # round has to be comfortably more than that to say anything; at ~21 s per
-# evaluation on the SILK spec a round of 150 is about 50 minutes.
+# evaluation on a large model a round of 150 is about 50 minutes.
 DEFAULT_ROUND_EVALS = 150
 DEFAULT_ROUNDS = 3
 

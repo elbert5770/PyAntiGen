@@ -92,9 +92,9 @@ def _write_results_row(df_row, csv_path):
     A plain ``mode="a"`` append writes the row's values in the row's own column
     order under whatever header the file already carries, so the moment the two
     disagree every value lands in whichever column happens to occupy its
-    position. That is not hypothetical: a Lecanemab CSV whose header still held
-    an older parameter set stored CLrecycle_Tissue's confidence interval under
-    ``profile_CI95_lower_CLup_Tissue``, and nothing in the file said so. Any run
+    position. That is not hypothetical: a results CSV whose header still held
+    an older parameter set stored one clearance's confidence interval under
+    another's ``profile_CI95_lower_<name>``, and nothing in the file said so. Any run
     that changes the parameter list -- or adds a diagnostic column, as the
     profile reach columns do -- hits this.
 

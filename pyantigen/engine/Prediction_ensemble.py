@@ -68,6 +68,13 @@ def read_store(store_dir):
     return names, scales, meta["x"], by_side
 
 
+def store_files(store_dir):
+    """The files of a profile store that :func:`read_store` reads, in a fixed order: what a members file made from it is a function of."""
+    n = len(json.load(open(os.path.join(store_dir, "meta.json")))["names"])
+    points = (os.path.join(store_dir, f"{kind}_{k}_{lab}.jsonl") for k in range(n) for lab in ("up", "down") for kind in KINDS)
+    return [os.path.join(store_dir, "meta.json")] + [p for p in points if os.path.exists(p)]
+
+
 def fd_members(names, scales, optimum, delta=0.01):
     """The members for central finite differences: the optimum (id 0) and every parameter moved by +delta (id 1 + 2j) and -delta (id 2 + 2j) in optimizer space."""
     nan = float("nan")
@@ -104,46 +111,100 @@ def curve_keys(files):
         return sorted({k.rsplit(":", 1)[0] for k in z.files if k.endswith(":t")}, key=curve_order)
 
 
-def build_band(files, keys=None):
+MINMAX = {"method": "minmax"}
+PERCENTILE = {"method": "percentile", "q": [0.025, 0.975]}
+KEYS_AT_ONCE = 48          # lines reduced in one pass over the member files: each pass opens every file once and holds this many lines of every member
+
+
+def parse_reduce(text):
+    """``minmax``, ``percentile`` (2.5 to 97.5 %) or ``percentile:0.05:0.95`` as a reducer: ``{"method": ...}``, with ``q`` the two quantiles."""
+    words = [w for w in re.split(r"[,:;]", (text or "").strip()) if w]
+    if words == ["minmax"]:
+        return dict(MINMAX)
+    if words[:1] == ["percentile"] and len(words) in (1, 3):
+        try:
+            q = [float(w) for w in words[1:]] or list(PERCENTILE["q"])
+        except ValueError:
+            q = []
+        if len(q) == 2 and 0.0 < q[0] < q[1] < 1.0:
+            return {"method": "percentile", "q": q}
+    raise ValueError(f"reducer {text!r}: minmax, percentile, or percentile:LO:HI with 0 < LO < HI < 1")
+
+
+def default_reduce(kind):
+    """The reducer that gives members of *kind* their meaning: the points of a profile are inside or on the edge of a confidence set, so their extremes are its extent; draws from a posterior
+    have extremes that only grow with their number, so theirs is the central 95 %."""
+    return dict(PERCENTILE, q=list(PERCENTILE["q"])) if kind in ("chain", "cut") else dict(MINMAX)
+
+
+def reduced(reduce, Y):
+    """The rows of *Y* (one per member, the optimum first) that the reducer uses: all of them for ``minmax``, without the optimum for ``percentile`` (it is not a draw)."""
+    if reduce["method"] == "minmax":
+        return Y
+    if len(Y) < 3:
+        raise ValueError("a percentile band needs the optimum and at least two draws")
+    return Y[1:]
+
+
+def limits(reduce, rows):
+    """``(lo, hi)`` over the first axis of *rows* (what :func:`reduced` returned)."""
+    if reduce["method"] == "minmax":
+        return rows.min(axis=0), rows.max(axis=0)
+    return tuple(np.quantile(rows, reduce["q"], axis=0))
+
+
+def build_band(files, keys=None, reduce=MINMAX):
     """``{key: dict(t, lo, hi, opt, n, peak_lo, peak_hi, ...)}`` from member files (``member_0.npz`` is the optimum); members are on the first file's t grid
-    (interpolated onto it if they are not). Also ``growth``: the band's mean width after the first 1, 2, 4, 8, ... members, in file order."""
+    (interpolated onto it if they are not). *reduce* is ``{"method": "minmax"}`` (the envelope, the optimum included) or ``{"method": "percentile", "q": [lo, hi]}`` (pointwise quantiles of the
+    members, linear interpolation, the optimum left out: it is a fit, not a draw). Also ``growth``: the band's mean width from the first 1, 2, 4, 8, ... rows, in file order, and ``outside``: the
+    share of times at which the optimum's curve lies outside the band (never with ``minmax``)."""
     files = sorted(files, key=member_id)
-    keys = keys or curve_keys(files)
-    out = {}
-    for key in keys:
-        with np.load(files[0], allow_pickle=False) as z0:
-            if len(z0[f"{key}:t"]) < 20:                                     # a reference mark or a two-point segment, not a curve of the model
-                continue
-        t0, ys = None, []
-        for f in files:
+    if not files or member_id(files[0]) != 0:
+        raise ValueError("member 0, the optimum the band is drawn around, has no file")
+    with np.load(files[0], allow_pickle=False) as z:
+        grid = {k: z[f"{k}:t"] for k in (keys or curve_keys(files))}
+        grid = {k: t for k, t in grid.items() if len(t) >= 20}                # fewer points: a reference mark or a two-point segment, not a curve of the model
+        labels = {k: str(z[f"{k}:label"]) if f"{k}:label" in z.files else "" for k in grid}
+    out, keys = {}, list(grid)
+    for start in range(0, len(keys), KEYS_AT_ONCE):
+        batch = keys[start:start + KEYS_AT_ONCE]
+        Ys = {k: np.empty((len(files), len(grid[k]))) for k in batch}
+        for i, f in enumerate(files):
             with np.load(f, allow_pickle=False) as z:
-                t, y = z[f"{key}:t"], z[f"{key}:y"]
-            if t0 is None:
-                t0 = t
-            ys.append(y if (len(t) == len(t0) and np.allclose(t, t0)) else np.interp(t0, t, y))
-        Y = np.array(ys)
-        lo, hi = Y.min(axis=0), Y.max(axis=0)
-        ip = Y.argmax(axis=1)
-        growth, n = [], 1
-        while True:
-            m = min(n, len(Y))
-            growth.append((m, float(np.mean(Y[:m].max(axis=0) - Y[:m].min(axis=0)))))
-            if m == len(Y):
-                break
-            n *= 2
-        with np.load(files[0], allow_pickle=False) as z:
-            label = str(z[f"{key}:label"]) if f"{key}:label" in z.files else ""
-        out[key] = {"label": label, "t": t0, "lo": lo, "hi": hi, "opt": Y[0], "n": len(Y), "peak_opt": float(Y[0].max()), "peak_lo": float(Y.max(axis=1).min()),
-                    "peak_hi": float(Y.max(axis=1).max()), "tpeak_opt": float(t0[Y[0].argmax()]), "tpeak_lo": float(t0[ip].min()),
-                    "tpeak_hi": float(t0[ip].max()), "growth": growth}
+                for k in batch:
+                    t, y, t0 = z[f"{k}:t"], z[f"{k}:y"], grid[k]
+                    Ys[k][i] = y if (len(t) == len(t0) and np.allclose(t, t0)) else np.interp(t0, t, y)
+        for k in batch:
+            out[k] = dict(_band_of(grid[k], Ys.pop(k), reduce), label=labels[k])
     return out
 
 
-def write_band(band, path):
+def _band_of(t0, Y, reduce):
+    rows = reduced(reduce, Y)
+    lo, hi = limits(reduce, rows)
+    growth, n = [], 1
+    while True:
+        m = min(n, len(rows))
+        a, b = limits(reduce, rows[:m])
+        growth.append((m, float(np.mean(b - a))))
+        if m == len(rows):
+            break
+        n *= 2
+    tol = 1e-9 * (float(np.ptp(Y[0])) or 1.0)
+    peak, tpeak = limits(reduce, rows.max(axis=1)), limits(reduce, t0[rows.argmax(axis=1)])
+    return {"t": t0, "lo": lo, "hi": hi, "opt": Y[0], "n": len(rows), "outside": float(np.mean((Y[0] < lo - tol) | (Y[0] > hi + tol))), "nonfinite": int((~np.isfinite(Y)).sum()),
+            "peak_opt": float(Y[0].max()), "peak_lo": float(peak[0]), "peak_hi": float(peak[1]), "tpeak_opt": float(t0[Y[0].argmax()]), "tpeak_lo": float(tpeak[0]),
+            "tpeak_hi": float(tpeak[1]), "growth": growth}
+
+
+def write_band(band, path, meta=None):
+    """Write *band*; *meta* (a dict: how it was reduced, from what) is kept in the file under ``meta:json``, see :func:`read_band_meta`."""
     arrays = {}
     for key, b in band.items():
         for name in ("t", "lo", "hi", "opt"):
             arrays[f"{key}:{name}"] = b[name]
+    if meta is not None:
+        arrays["meta:json"] = np.array(json.dumps({"pyantigen_band": 1, **meta}, sort_keys=True))
     np.savez_compressed(path, **arrays)
 
 
@@ -153,7 +214,39 @@ def read_band(path):
     with np.load(path, allow_pickle=False) as z:
         for k in z.files:
             key, name = k.rsplit(":", 1)
-            out.setdefault(key, {})[name] = z[k]
+            if key != "meta":
+                out.setdefault(key, {})[name] = z[k]
+    return out
+
+
+def read_band_meta(path):
+    """What :func:`write_band` was told about the band; ``{}`` for a file made before it was recorded."""
+    with np.load(path, allow_pickle=False) as z:
+        return json.loads(str(z["meta:json"])) if "meta:json" in z.files else {}
+
+
+def graft(target, source, prefixes, rtol=1e-6, member0=None):
+    """*target* (a band) with lines of *source* (another figure's band) added under other keys: ``prefixes`` = {"S10.": "M6."} copies every line ``S10.<k>`` to ``M6.<k>``.
+
+    For a panel that a figure draws from what another figure saved: its own ensemble never simulates those lines, and the other figure's ensemble recorded them. The band it gets is the source's, so
+    it has the source's uncertainty and not the target's. Refused: a source prefix without lines, a line the target already has, and, when *member0* (the target's ``member_0.npz``) recorded
+    the line, an optimum curve that differs from it by more than *rtol* of its range."""
+    out = dict(target)
+    for src, dst in prefixes.items():
+        # a line is ``<k>`` and a stacked area's upper boundary ``f<k>``; an annotation (``a<k>``) has no band
+        lines = {k[len(src):]: k for k in source if k.startswith(src) and re.fullmatch(r"f?\d+", k[len(src):])}
+        if not lines:
+            raise ValueError(f"graft: the source band has no lines {src}<k>")
+        for k, key in sorted(lines.items(), key=lambda kv: (kv[0].startswith("f"), int(kv[0].lstrip("f")))):
+            if dst + k in out:
+                raise ValueError(f"graft: the target band already has the line {dst + k}")
+            out[dst + k] = {n: np.array(v) if isinstance(v, np.ndarray) else v for n, v in source[key].items()}
+            if member0 is not None:
+                with np.load(member0, allow_pickle=False) as z:
+                    if f"{dst}{k}:y" in z.files:
+                        y, b = z[f"{dst}{k}:y"], out[dst + k]
+                        if len(y) != len(b["opt"]) or not np.allclose(z[f"{dst}{k}:t"], b["t"]) or np.max(np.abs(y - b["opt"])) > rtol * (float(np.ptp(y)) or 1.0):
+                            raise ValueError(f"graft: {key} is not the curve the target figure draws as {dst + k}")
     return out
 
 
@@ -171,9 +264,9 @@ def band_table(band, min_rel=1e-6):
     return sorted(rows, key=lambda r: -r[4])
 
 
-def annotation_ranges(files):
+def annotation_ranges(files, reduce=MINMAX):
     """``{key: dict(label, x0, lo, hi, n, ids)}`` for the annotations (``<key>.a<n>:x``) recorded in the member files: the position of each one in the optimum (member 0)
-    and its range over the members that have it (a plot function that writes a derived number under an axis, such as the age at which a curve reaches a level)."""
+    and its range (*reduce*, as for :func:`build_band`) over the members that have it (a plot function that writes a derived number under an axis, such as the age at which a curve reaches a level)."""
     vals = {}
     for f in sorted(files, key=member_id):
         mid = member_id(f)
@@ -184,9 +277,12 @@ def annotation_ranges(files):
                     vals.setdefault(key, []).append((mid, float(z[k][0]), str(z[f"{key}:label"])))
     out = {}
     for key, v in vals.items():
-        xs = np.array([x for _, x, _ in v])
+        xs = np.array([x for mid, x, _ in v if mid != 0 or reduce["method"] == "minmax"])
+        if not len(xs):
+            continue                                                         # only the optimum has it
+        lo, hi = limits(reduce, xs)
         zero = next((x for mid, x, _ in v if mid == 0), float("nan"))
-        out[key] = {"label": v[0][2], "x0": zero, "lo": float(xs.min()), "hi": float(xs.max()), "n": len(v), "ids": [mid for mid, _, _ in v]}
+        out[key] = {"label": v[0][2], "x0": zero, "lo": float(lo), "hi": float(hi), "n": len(xs), "ids": [mid for mid, _, _ in v]}
     return out
 
 

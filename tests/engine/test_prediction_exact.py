@@ -167,7 +167,7 @@ def test_stuck_guard_compares_targets_not_attained_values():
 
 
 def test_far_failed_step_is_bisected_back():
-    """A step far beyond the level that does not converge (the silk up side: dnll 1129, budget spent) is not retried: the next target is halfway back."""
+    """A step far beyond the level that does not converge (seen: dnll 1129, budget spent) is not retried: the next target is halfway back."""
     a, targets = 1.5, []                                          # the true scale is 3 times the assumed width, so the doubling overshoots
 
     def solve(u, start, retry=False):
@@ -280,13 +280,13 @@ def test_ensemble_seeds_and_the_extreme_member(tmp_path):
     (root / "files").mkdir(parents=True)
     names, scales = ["a", "b"], ["log10", "lin"]
     mem = [{"id": 0, "dnll": 0.0, "values": {"a": 10.0, "b": 1.0}}, {"id": 1, "dnll": 1.5, "values": {"a": 100.0, "b": 2.0}},
-           {"id": 2, "dnll": 1.9, "values": {"a": 1.0, "b": 0.5}}, {"id": 3, "dnll": 2.5, "values": {"a": 1.0, "b": 0.1}}, {"id": 4, "dnll": 1.0}]
+           {"id": 2, "dnll": 1.9, "values": {"a": 1.0, "b": 0.5}}, {"id": 3, "dnll": 2.5, "values": {"a": 1.0, "b": 0.1}}, {"id": 4, "dnll": 1.0, "values": {"a": 2.0, "b": 0.3}}]
     json.dump({"names": names, "scales": scales, "members": mem}, open(root / "members.json", "w"))
-    for i, g in ((0, 1.0), (1, 1.4), (2, 0.7), (3, 0.2), (4, 1.1)):
+    for i, g in ((0, 1.0), (1, 1.4), (2, 0.7), (3, 0.2)):
         np.savez(root / "files" / f"member_{i}.npz", **{"M0.0:t": np.array([0.0, 10.0]), "M0.0:y": np.array([g, g])})
     tg = {"figure_key": "M0.0", "plot_t": 5.0}
     seeds = PP.ensemble_seeds(tg, str(root / "members.json"), str(root / "files"), names, scales)
-    assert [m["id"] for m in seeds] == [0, 1, 2]                                           # outside the level (3) and without parameters (4) are left out
+    assert [m["id"] for m in seeds] == [0, 1, 2]                                           # outside the level (3) and not simulated (4) are left out
     assert seeds[1]["x"] == [2.0, 2.0] and seeds[1]["g"] == pytest.approx(1.4)               # log10 for 'a', as is for 'b'
     up = PP.seed_point(seeds, math.log(1.0), +1, True)
     dn = PP.seed_point(seeds, math.log(1.0), -1, True)
@@ -325,7 +325,7 @@ def test_collect_writes_the_table_of_finished_sides(tmp_path):
 
 
 def test_peaknorm_value_and_gradient():
-    """g = y(t*) / max over the data rows (the Eide panel of Figure_APP_SILK, Loss_config.normalize_to_peak): value, and the gradient through both the t* row and the peak row."""
+    """g = y(t*) / max over the data rows (a tracer panel normalized to its peak): value, and the gradient through both the t* row and the peak row."""
     cols = ["time", "[Gadobutrol_CM]"]
     tbl = np.array([[0.5, 0.4], [1.0, 0.2], [2.0, 0.9], [3.0, 0.5]])           # row 0 is t* (not a data time), rows 1-3 the data times; the peak is row 2
     tg = {"columns": ["[Gadobutrol_CM]"], "times_h": [0.5, 1.0, 2.0, 3.0], "func": "peaknorm"}
@@ -334,6 +334,18 @@ def test_peaknorm_value_and_gradient():
     g, dg = PP.g_and_grad(tg, SimTable(cols, tbl), D, [1.0], ["lin"])
     assert g == pytest.approx(0.4 / 0.9)
     assert dg[0] == pytest.approx((1.0 * 0.9 - 0.4 * 3.0) / 0.81, rel=1e-6)
+
+
+def test_a_ratio_is_floored_at_1e_minus_10_unless_the_target_says_otherwise():
+    cols = ["time", "[A]", "[B]"]
+    tg = {"name": "r", "columns": ["[A]", "[B]"], "times_h": [0.5], "func": "ratio"}
+    small = SimTable(cols, np.array([[0.5, 4e-13, 2e-12]]))                     # a model in small units: the default floor of 1e-10 is above its denominator
+    assert PP.RATIO_FLOOR == 1e-10 and PP.h_ratio(small, tg) == pytest.approx(4e-3)       # as on main: np.maximum(den, 1e-10)
+    assert PP.h_ratio(small, {**tg, "floor": None}) == pytest.approx(0.2)       # no floor: the ratio of the table
+    assert PP.h_ratio(small, {**tg, "floor": 1e-13}) == pytest.approx(0.2)
+    assert PP.h_ratio(SimTable(cols, np.array([[0.5, 1.0, 0.0]])), tg) == pytest.approx(1e10)     # a zero denominator is floored, not an error
+    with pytest.raises(RuntimeError, match="target r.*no floor"):
+        PP.h_ratio(SimTable(cols, np.array([[0.5, 1.0, 0.0]])), {**tg, "floor": None})
 
 
 def test_peaknorm_overshoot_between_samples():
@@ -455,5 +467,21 @@ def test_side_simulation_gives_the_columns_the_objective_lacks():
         gs = ev.full(np.zeros(1), ["rate"])[3]
         assert gs["rate"][0] == pytest.approx(2.0)                            # the first column of the target, J2, is the side table's second
         assert side["fitted"].calls == 1 and side["twin"].calls == 0
+        assert ev.full(np.zeros(1), [])[3] == {} and side["fitted"].calls == 1 and side["twin"].calls == 0       # [] is no target (a fit needs the objective only), not all of them
+        assert set(ev.full(np.zeros(1))[3]) == {"rate", "other"} and side["fitted"].calls == 2 and side["twin"].calls == 1      # None is every target, and runs their side simulations
         side["twin"].fail = True
         assert ev.full(np.zeros(1), ["other"]) is None
+
+
+def test_an_evaluator_without_targets_needs_no_project_hook(monkeypatch):
+    """A sampler run with no targets (--sample-no-targets) must work in a project that defines no exact_targets: the hook is read only when a target needs a side simulation."""
+    from unittest import mock
+    from pyantigen.engine import Prediction as P
+    monkeypatch.setattr(P, "project_hooks", lambda: None)
+    class Provider:
+        sims, groups, replicates, models = {}, {}, {}, {}
+    with mock.patch("pyantigen.engine.Profile_lm.amici_evaluate", return_value=lambda x: (0.0, np.zeros(1), np.zeros((1, 1)))):
+        ev = PP.make_evaluator({"problem": "p"}, Provider(), ["lin"], [])
+    assert ev.targets == {} and getattr(ev, "side", {}) == {}
+    with pytest.raises(RuntimeError, match="exact_targets"):
+        PP.project_targets("p")                                                  # asking for the project's targets without the hook is still an error

@@ -10,13 +10,13 @@ discontinuous happens.
 Four things produce a time discontinuity in these models, and only the first is
 what a naive scan would find.
 
-* **Events with a constant time trigger.** ``generate_silk_events`` writes 49
-  hourly ``f_L`` steps plus two tail events; the antibody-trial generators write
+* **Events with a constant time trigger.** A tracer-labeling generator writes
+  hourly steps of the labeled fraction; a dosing-trial generator writes
   ``at (time >= {age}*365*24 + {week}*7*24)``.
 
-* **Events whose trigger contains model symbols.** The subcutaneous generators
-  end an infusion at ``({t_start}) + SubCut_D1``, and ``SubCut_D1`` is a *fitted*
-  parameter (``PK_GANTENERUMAB_names``). RoadRunner evaluates the trigger against
+* **Events whose trigger contains model symbols.** A subcutaneous generator
+  ends an infusion at ``({t_start}) + SubCut_D1``, and ``SubCut_D1`` can be a
+  *fitted* parameter. RoadRunner evaluates the trigger against
   the current parameter value at simulation time, which is why those arms can run
   with ``events_depend_on_opt_param`` False -- and why a list of event times
   computed once at x0 goes stale as the fit moves. Times are therefore resolved
@@ -24,7 +24,7 @@ what a naive scan would find.
   two-node expressions costs microseconds against a multi-second simulation, so
   there is nothing to gain by caching the numbers and a correctness bug to lose.
 
-* **Arithmetic over several symbols.** The v4 SILK model triggers CSF draws at
+* **Arithmetic over several symbols.** A model with sampling draws triggers them at
   ``{i} + t_CSFdraw`` and ``{i} + V_LP/Q_CSF``, so the evaluator has to handle
   expressions rather than constants.
 
@@ -32,11 +32,11 @@ what a naive scan would find.
   emits ``X := piecewise(...)``, which is an assignment rule and *not* an event.
   RoadRunner does not root-find those, so CVODE steps straight over the
   breakpoints and fits a high-order polynomial across a kink -- numerically worse
-  than an event, and invisible to anything that only enumerates events. The v4
-  model drives ``V_SP3`` through 144 such breakpoints.
+  than an event, and invisible to anything that only enumerates events. One
+  model drives a sampled volume through 144 such breakpoints.
 
-Not every ``piecewise`` is a time discontinuity: the model's own rules file
-carries 26 guards of the form ``piecewise(1, AB40Total_BrainISF < 1e-12, ...)``,
+Not every ``piecewise`` is a time discontinuity: a model's own rules file may
+carry guards of the form ``piecewise(1, Total_Central < 1e-12, ...)``,
 which switch on *state*. Those are a real numerical hazard too, but no
 time-based splitter can help with them, so they are filtered out here rather
 than reported as cut candidates.
@@ -291,7 +291,7 @@ class EventTimeTable:
             return None
 
         # One read per distinct symbol, not one per trigger that mentions it.
-        # The 50 Gantenerumab infusion-off edges all reference SubCut_D1, and a
+        # The 50 infusion-off edges of one arm all reference SubCut_D1, and a
         # model lookup is a SWIG round-trip; memoizing takes this call from
         # 231 us to 147 us on that arm, the remainder being the 100 expression
         # evaluations themselves. The memo lives for one call only, so a
@@ -329,9 +329,9 @@ def _dedupe(times, rel_tol=1e-12):
 
     Two generators can compute the same instant along different routes --
     ``{age}*365*24 + 48`` and ``{age}*365*24 + 48.00`` -- and at t of order 1e6
-    those need not land on the same float. Genuinely distinct events here are
-    never closer than the 23 h of ``SubCut_D1`` or the 1 h of the SILK ladder,
-    so a relative tolerance of 1e-12 cannot merge two real ones.
+    those need not land on the same float. A relative tolerance
+    of 1e-12 is about a microhour there, far less than the time between two
+    genuinely distinct events, so it cannot merge two real ones.
     """
     out = []
     for t in times:
@@ -405,7 +405,7 @@ def build_event_time_table(r, verbose=False, label=None):
             continue
         if found:
             # Only rules that actually switch on time are counted; the model's
-            # state guards (``AB40Total_BrainISF < 1e-12``) contribute nothing
+            # state guards (``Total_Central < 1e-12``) contribute nothing
             # and are not a failure.
             n_rules += 1
             entries.extend((name, node) for node in found)

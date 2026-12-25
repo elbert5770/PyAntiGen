@@ -36,10 +36,10 @@ Interface
     A project declares its targets in ``Modules/Predict_hooks.py``::
 
         def exact_targets(problem):
-            return [{"name": "isf_25h", "replicate": "Gadobutrol_Eide", "func": "peaknorm", "columns": ["[Gadobutrol_BrainISF]"], "times_h": [t_star],
+            return [{"name": "tracer_25h", "replicate": "Tracer_IV", "func": "peaknorm", "columns": ["[Tracer_Central]"], "times_h": [t_star],
                      "peak_rows": "data", "positive": True, "figure_key": "M5.2", "plot_t": 25.345}, ...]
 
-    ``func`` is "column" (the first column at the row), "ratio" (the first column over the second, the second floored at 1e-10), "peaknorm" (the column at the first row over its maximum
+    ``func`` is "column" (the first column at the row), "ratio" (the first column over the second, the second floored at ``floor`` of the target, default 1e-10, in the table's units; ``"floor": None`` for no floor), "peaknorm" (the column at the first row over its maximum
     at the replicate's data times, ``peak_rows`` "data"), or a callable ``h(table, target) -> float`` of a ``SimTable`` whose row i is ``times_h[i]``. dg/dtable is taken by central differences in
     column space, so any smooth function of the columns works. A quantity of several replicates (a drug arm minus its vehicle) names ``replicates`` = {name: times_h} in place of
     ``replicate`` / ``times_h``, and its func is a callable ``h({name: table}, target)``. A column may be a reaction id (that reaction's rate), and a replicate may be an arm outside
@@ -163,7 +163,7 @@ def reassess(rec):
 
 def multiplier_check(points):
     """d dnll against the trapezoid of the multiplier between consecutive usable solved points (outward coordinates; the optimum is the first): a stalled solve that is not at
-    the constrained optimum shows as a gap between the two. Returns ``[(s_a, s_b, delta dnll, trapezoid)]``; the trapezoid of a convex profile exceeds the change (by 20 % from the optimum, a few % between solved points on the silk pilot); it is a diagnostic, not a gate."""
+    the constrained optimum shows as a gap between the two. Returns ``[(s_a, s_b, delta dnll, trapezoid)]``; the trapezoid of a convex profile exceeds the change (by 20 % from the optimum, a few % between solved points on the model it was tried on); it is a diagnostic, not a gate."""
     pts = sorted([p for p in points if p.get("usable") and not p.get("seed")] + [{"s": 0.0, "d": 0.0, "l": 0.0}], key=lambda p: p["s"])
     return [(a["s"], b["s"], b["d"] - a["d"], 0.5 * (a["l"] + b["l"]) * (b["s"] - a["s"])) for a, b in zip(pts, pts[1:])]
 
@@ -246,7 +246,7 @@ def serial_crossing(solve, u_hat, w, direction, level=LEVEL, rounds=8, tol_w=0.0
 PRED_RETRY_EVALS = 150
 
 
-# ONE penalty stage (the prototype's traces of 2026-12-02/03, Elbert_Esguerra_20261127 REPRODUCE.md Step 12): the second stage (rho 1e-3) changed the data dnll by 2e-4 nats, below the bracket's
+# ONE penalty stage (the prototype's traces of 2026-12-02/03, on a model with 18 fitted parameters): the second stage (rho 1e-3) changed the data dnll by 2e-4 nats, below the bracket's
 # 2e-3 closing tolerance, and cost 33 to 41 % of a solve (about 160 s per AMICI evaluation); the (u, dnll) pair a solve reports is a true point of the profile whatever its small constraint miss
 # (about 1e-5 in u), and ``dnll_at_target`` adds the multiplier's correction to the target. The Newton test is 1e-4 nats in the last stage too: at 1e-5, the noise floor, passing it was a coin
 # flip, and a failing solve spent 6 to 12 more evaluations on rejected steps and ended as a floor stall. The old settings were rhos (1e-2, 1e-3) and strict_newton_tol 1e-5.
@@ -269,14 +269,20 @@ def floor_w(w, extent):
 def ensemble_seeds(target, members_json, member_dir, names, scales, level=LEVEL):
     """The members of the ensemble (``members_json``, its member files in ``member_dir``) inside the level, each as ``{"id", "g", "dnll", "x"}``: g from the member's recorded line
     ``target['figure_key']`` at ``target['plot_t']`` (the figure's own units), x its parameters in optimizer space. A member is a feasible point, so its g lies inside the exact interval."""
-    meta = json.load(open(members_json))
+    from pyantigen.engine import Prediction_members as PM
+    meta = PM.read(members_json)
+    PM.need(meta, "the seeded exact prediction profile", PM.DNLL_KINDS)      # a chain's states are not points of this objective's profile
     if list(meta["names"]) != list(names) or list(meta["scales"]) != list(scales):
         raise RuntimeError(f"{members_json} was made for other parameters or scales than this problem")
+    from pyantigen.engine import Prediction_stamp as PS
     out = []
     for r in meta["members"]:
         vals, f = r.get("values"), os.path.join(member_dir, f"member_{r['id']}.npz")
         if not vals or r.get("dnll") is None or not r["dnll"] <= level or not os.path.exists(f):
             continue
+        stamp = PS.read(f)
+        if stamp is not None and stamp["member"] != PS.values_digest(vals):
+            raise RuntimeError(f"{f} was made with other parameter values than {members_json} has for member {r['id']}")
         with np.load(f, allow_pickle=True) as d:
             t, y = np.asarray(d[target["figure_key"] + ":t"], float), np.asarray(d[target["figure_key"] + ":y"], float)
         if not (t.min() <= target["plot_t"] <= t.max()):
@@ -325,9 +331,20 @@ def h_column(tbl, tg):
     return float(tbl[tg["columns"][0]][0])
 
 
+RATIO_FLOOR = 1e-10      # the default floor of a ratio's denominator, in the units of the table (the figure's np.maximum(den, 1e-10))
+
+
 def h_ratio(tbl, tg):
+    """The first column over the second, the second taken as no less than the target's ``floor`` (default :data:`RATIO_FLOOR`). A model in smaller units than the default
+    assumes sets its own floor, or ``"floor": None`` for none, and then a denominator of exactly 0 has no ratio and raises."""
     a, b = tg["columns"]
-    return float(tbl[a][0] / max(tbl[b][0], 1e-10))        # the figure's np.maximum(AB40, 1e-10)
+    den = float(tbl[b][0])
+    floor = tg["floor"] if "floor" in tg else RATIO_FLOOR
+    if floor is not None:
+        den = max(den, float(floor))
+    if den == 0:
+        raise RuntimeError(f"target {tg.get('name')}: {b} is 0 at t = {tg['times_h'][0]} h and the target has no floor, so the ratio {a} / {b} has no value there")
+    return float(tbl[a][0]) / den
 
 
 def h_peaknorm(tbl, tg):
@@ -488,7 +505,7 @@ class PPLEvaluator:
         f, r, J = out
         p_lin = np.asarray(_to_linear(x, self.scales), float)
         gs = {}
-        names = names or list(self.targets)
+        names = list(self.targets) if names is None else list(names)       # None: every target; []: none (a fit needs the objective, not the targets)
         if not self._run_side(p_lin, sorted({rep for n, rep in self.from_side if n in names})):
             return None
         for name in names:
@@ -665,9 +682,11 @@ def project_simulations(problem):
 
 def make_evaluator(opt, provider, scales, targets, log=None):
     """The :class:`PPLEvaluator` of *targets*, with the side simulations they need (their columns taken over all the project's targets, see :func:`side_columns`)."""
-    columns = side_columns(provider, project_targets(opt.get("problem")))
     wanted = side_columns(provider, targets)
-    side = side_simulations(provider, {rep: columns[rep] for rep in wanted}, project_simulations(opt.get("problem")), log=log) if wanted else {}
+    side = {}
+    if wanted:                      # the project's targets are read only when one of *targets* needs a side simulation: a run without targets needs no hook
+        columns = side_columns(provider, project_targets(opt.get("problem")))
+        side = side_simulations(provider, {rep: columns[rep] for rep in wanted}, project_simulations(opt.get("problem")), log=log)
     return PPLEvaluator(provider, scales, targets, side=side)
 
 

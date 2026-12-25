@@ -309,14 +309,14 @@ class LossGradient:
     # One finite-difference step for the whole loss is set by the table entry with the largest relative sensitivity in ANY
     # column of ANY simulation. A column the loss never reads (45 states in a typical table) can have sensitivities of 1e12
     # that fix a step far too small for the column it does read, and the central difference of that is lost in rounding:
-    # on aggregation_silk the Jacobian of one arm changed by a relative 1e-3 between two points 1e-9 apart while its residuals
+    # on one large model the Jacobian of one arm changed by a relative 1e-3 between two points 1e-9 apart while its residuals
     # changed by 1e-10 (the gradient jumped by 1.9). The chain rule allows a step per (simulation, column) unit:
     # dL/dtheta_k = sum_u dL/dR_u . D_u,k, each term by shifting only that column. Units whose steps are within SPLIT_RATIO
     # of each other are shifted together, because splitting everything into single columns turns offsetting partial
     # derivatives (mass balances) into rounding error. Only columns that are not read could be left out, and a probe for
-    # "read" columns proved unreliable (it missed columns on silk_appfull, error 18.7), so every column with a non-zero
-    # sensitivity is a unit. Measured (silk_appfull optimum, aggregation_silk traced points): SPLIT_RATIO from 3 to 1e5 gives
-    # the old gradient on silk_appfull (error vs forward differences 0.021) and no jump on aggregation_silk (3e-4, was 1.9);
+    # "read" columns proved unreliable (it missed columns on a second model, error 18.7), so every column with a non-zero
+    # sensitivity is a unit. Measured (on those two models): SPLIT_RATIO from 3 to 1e5 gives
+    # the old gradient on the second (error vs forward differences 0.021) and no jump on the first (3e-4, was 1.9);
     # 1e7 is already too coarse there (8e-3).
     SPLIT_RATIO = 1e3
 
@@ -602,7 +602,7 @@ def _build_lock(directory):
 def _model_directory(cache_dir, name, tag):
     """Where a compiled model lives: the simulation's name made safe for a path and a shell, plus the model's hash.
 
-    A name such as ``Aducanumab 1 mg/kg (Q4W)`` would otherwise nest a directory at the slash and break the build's
+    A name such as ``Drug 1 mg/kg (Q4W)`` would otherwise nest a directory at the slash and break the build's
     shell command at the parentheses.
     """
     return os.path.join(cache_dir, re.sub(r"\W", "_", name) + f"_{tag}")

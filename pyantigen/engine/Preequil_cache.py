@@ -1,19 +1,16 @@
 """Reuse of the pre-dose simulation segment across objective evaluations.
 
-The PK and antibody solver settings open with a ``preequil`` block that ages the
-model from birth to the first dose -- seventy-odd years of integration whose
+The solver settings of a dosing study may open with a ``preequil`` block that runs
+the model up to the first dose -- in one model seventy-odd years of integration whose
 trajectory is never fitted (``tracked: False``); only the state it leaves behind
-matters. On the microglia group that block is 1.5 s of the 5.2 s each arm costs,
+matters. On the twelve-arm fit this was written for, that block is 1.5 s of the 5.2 s each arm costs,
 so across twelve arms it is roughly 28% of every objective evaluation, repeated
 unchanged for every one of the thousands of evaluations a fit or a profile runs.
 
-It is unchanged because the parameters being fitted cannot act before the first
-dose. Microglial activation is gated on ``f10_dense``, which is zero while
-``Sat_Dense`` -- the antibody-bound fraction of dense plaque -- is zero;
-``Microglia_high`` starts at zero with no other production route, so the
-high-state clearances and ``k_deact_high`` multiply zero; and every remaining
-fitted parameter either scales an ``__Antibody`` species or is an antibody
-binding rate. With no antibody in the system they are all inert.
+It is unchanged when the parameters being fitted cannot act before the first dose:
+each of them is a binding rate of the drug, scales a species that contains it, or
+multiplies a state that only the drug produces. With no drug in the system they are
+all inert.
 
 So the block is computed once per model and its end state restored thereafter.
 Two things make that safe rather than merely fast:
@@ -54,7 +51,7 @@ def split_preequil_block(solver_settings):
 
     The candidate is the *leading* block, and only when it is untracked: an
     untracked block contributes no output, so replaying its end state is
-    equivalent to running it. A tracked leading block (Figure8's, for instance)
+    equivalent to running it. A tracked leading block (one whose run-in is plotted)
     contributes rows to the result and is left alone.
     """
     blocks = solver_settings.get("simulation_blocks")
@@ -288,7 +285,7 @@ def verify_invariance(r, replicate, param_names, x0, bounds, rtol=1e-8,
     # tolerances than were requested. Run the second under those same settled
     # settings: otherwise the two integrations differ in how they were computed
     # as well as in their parameters, and the comparison cannot separate the
-    # two. This is what made 'Aducanumab_3mgkg' report a false dependence -- its
+    # two. This is what made one arm report a false dependence -- its
     # pre-dose block fell back to 1e-7, and two runs at 1e-7 agreeing only to
     # 5e-6 is the solver working correctly, not a parameter acting pre-dose.
     settled, achieved_rel = _achieved_settings(meta_a, solver_settings)

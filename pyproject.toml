@@ -65,6 +65,7 @@ pyantigen = [
   "template/Example/optimizations/*.py",
   "template/Example/optimizations/*.json",
   "template/data/*.csv",
+  "template/data/*.json",
   "template/data/*.py",
   "template/Example/*.md",
   "engine/*.md",

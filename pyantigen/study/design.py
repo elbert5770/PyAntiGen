@@ -8,7 +8,7 @@ A Study is built from:
               written ONCE, on the level.
   Subject     one individual, or one cohort when the data are cohort means.
               Carries covariates and may fix the levels of between-subject
-              factors (a cohort's amyloid status, a patient's drug arm).
+              factors (a cohort's genotype, a patient's drug arm).
   Protocol    what was done: the event generator, solver window, recorded
               species, the loader for its inputs, and any settings every
               simulation under it shares.

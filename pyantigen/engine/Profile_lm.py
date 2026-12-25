@@ -188,7 +188,7 @@ def minimize(evaluate: Callable, x0, lb, ub, free, settings: LmSettings = None, 
         if not np.abs(x - xs).max() > 0:
             # The start already is the anchor (the first point of a walk starts from the optimum, which is also its anchor), so
             # "nearer the anchor" is the same start and fails the same way. An integrator can fail at one value and not at a
-            # neighbour 1e-4 away (k_off_AB42 of aggregation_silk_amici_widebounds, 2026-11-04: six identical failed evaluations
+            # neighbour 1e-4 away (seen 2026-11-04: six identical failed evaluations
             # ended the side), so move the free parameters a little, a little more each attempt, inside their limits.
             x[free] = np.clip(x[free] + 1e-3 * 2.0 ** attempt, lb[free], ub[free])
         say(f"point could not be evaluated; retrying nearer the anchor (dist {np.abs(x - xs).max():.3g})")

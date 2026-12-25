@@ -1,9 +1,9 @@
 """Differential evolution for an objective that is expensive and often fails.
 
-Why this is not ``scipy.optimize.differential_evolution``. Three things this
-project needs are not things scipy exposes:
+Why this is not ``scipy.optimize.differential_evolution``. Three things the
+engine needs are not things scipy exposes:
 
-* **Resumability.** A generation of the aggregation_silk search is minutes of
+* **Resumability.** A generation of a search on a large model is minutes of
   work on a 40-core node, a search is hours, and the node can be taken away
   without notice. scipy keeps its population and random-number stream inside the
   solver and hands neither back, so a killed search restarts from nothing. Here
@@ -19,7 +19,7 @@ project needs are not things scipy exposes:
   rejected -- which is exactly the shape ``ParallelEvaluator.evaluate_batch``
   takes. (scipy's ``updating="deferred"`` + ``vectorized=True`` can do this too,
   but only without the first bullet.)
-* **Failure as a first-class outcome.** On this model most of a six-decade
+* **Failure as a first-class outcome.** On a stiff model most of a six-decade
   search box is either astronomically bad (NLL 1e6-1e13 against ~500 at the
   optimum) or a vector the integrator cannot solve, which the objective reports
   as the failure value. Both are ordinary here, so both are counted and logged
@@ -29,7 +29,7 @@ The algorithm is scipy's default -- ``best1bin``, mutation dithered per
 generation in [0.5, 1), binomial crossover at 0.7, an out-of-bounds component
 redrawn uniformly inside the bounds -- so its behaviour is the familiar one. Two
 deliberate differences: a trial that TIES its target replaces it, because the
-objective has large exact plateaus (a model with no plaque scores the same NLL to
+objective has large exact plateaus (a model whose product never forms scores the same NLL to
 every digit however the other parameters are set) and a strict ``<`` freezes
 every member sitting on one; and one member of the initial population is the
 caller's own starting point, so the search can only match or beat it.

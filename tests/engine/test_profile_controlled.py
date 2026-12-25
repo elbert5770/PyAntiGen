@@ -2,7 +2,7 @@
 
 Run from the repository root: python -m pytest tests/engine/test_profile_controlled.py
 
-Motivation (Elbert_Esguerra_20261211, microglia profile, 2026-12-15): the default first hop is 4 Wald sd (a dnll of about 8 on a quadratic profile; the
+Motivation (a real 9-parameter profile, 2026-12-15): the default first hop is 4 Wald sd (a dnll of about 8 on a quadratic profile; the
 cap of 0.5 decades bound on all nine parameters there), 3 of 18 first points converged, a point that did not settle was only ever halved, and one first hop
 (AntibodyBound_multiplier down) landed on a branch of the nuisance fit a nat above the profile that every later point inherited.
 """

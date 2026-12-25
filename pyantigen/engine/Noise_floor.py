@@ -19,7 +19,7 @@ LOOCV keeps rewarding ever-tighter local windows with no interior minimum,
 because "predict from the very next neighbor" looks great precisely because
 neighbors ARE correlated -- the same phenomenon that motivated this whole
 mechanism in the first place, now showing up as a bias in choosing it.
-Concretely: the SILK MFL42/40/38 panels and the LY450139 CSF-total-Abeta
+Concretely: a set of tracer-enrichment panels and a percent-of-baseline
 panel both drove span selection to the smallest possible window (checked down
 to windows of 2 points) with LOOCV error still falling, meaning a naive
 implementation would report a near-meaningless, near-interpolated sigma.
@@ -65,9 +65,8 @@ _MIN_FLOOR_POINTS = 8      # below this, LOOCV span selection isn't trustworthy
 # point well by riding the correlation between adjacent points rather than by
 # genuinely separating signal from noise. Flooring every window's point count
 # here, not just the dataset's, is what turns the degeneracy documented above
-# into a real interior minimum: every already-shipped floor (the six
-# cross-sectional CSF/sAPP panels, MFL_sa/MFL_sb, ABtot_SP3_frac_baseline_neg)
-# already picks a span whose window is well above this, so this floor changes
+# into a real interior minimum: every floor in use when it was added
+# (nine panels of one project) already picks a span whose window is well above this, so this floor changes
 # none of them -- it only kicks in for the degenerate cases.
 _MIN_LOCAL_NEIGHBORS = _MIN_FLOOR_POINTS
 
@@ -156,8 +155,8 @@ def _calibrate_min_span(x, y, y_sim_ref, spans):
     doesn't produce, so the difference wiggles a lot; a window wider than that
     smooths away structure the model DOES have, so the difference picks up
     mismatch of its own instead. The result is a genuine interior minimum
-    across span -- verified against real csf_abtot_percent_baseline and SILK
-    MFL42 data (2026-09-15) even using a crude independent proxy (a degree-3
+    across span -- verified against real percent-of-baseline and tracer-
+    enrichment data (2026-09-15) even using a crude independent proxy (a degree-3
     polynomial) in place of a real simulation, so the mechanism doesn't
     depend on the reference being quantitatively accurate, only structurally
     plausible.

@@ -12,7 +12,7 @@ the low branch beyond its last inside point:
   branch inside the bracket (the "from lower" fits) but never leaves it, so the crossing stays pinned to the bracket's far end;
 * ``recheck`` refits each walk point from itself, the previous walk point and the next one, all on the same branch.
 
-The k_oligo1_AB42 upper side of aggregation_silk_amici_widebounds (2026-11-14) is the case: the walk hopped 0.2975 decades to dnll 3.18, the
+One upper side (2026-11-14) is the case: the walk hopped 0.2975 decades to dnll 3.18, the
 fill rounds then found 1.52 at 0.004 decades short of it, and nothing walked on from the 1.52 point.
 
 WHAT (version 2, 2026-11-14). A side is taken up when either
@@ -29,11 +29,11 @@ beyond the declared box, never a bound in ``no_widen``) and the point is solved 
 bracketed on the warm branch and bisected, from the inside end, until it is within ``fill_tol`` of the level. A side that is open or already
 resolved on both counts is left alone.
 
-Version 1 had no widening: its k_oligo1_AB42 re-walk ran into k_denseplaque's declared bound from x = -8.9684 on, and its crossing
+Version 1 had no widening: its re-walk of that side ran into another parameter's declared bound from x = -8.9684 on, and its crossing
 (1.479e-9) was box-limited. Its records (source ``recheck:rewalk:<x>``) are kept; version 2 writes ``recheck:rewalk2:<x>``.
 
 FORCED START (2026-11-19). ``REWALK_FORCE_FROM=k:direction:x[,...]`` walks the named sides on from the recorded point at x although ``unresolved`` calls them resolved: for a
-gap the standard walk's first hop left between the optimum and a closely bracketed crossing (microglia_activation_adubar_alphafree_amici, tasks 2 and 4: ``1:1:1.055992,2:1:2.174526``).
+gap the standard walk's first hop left between the optimum and a closely bracketed crossing (for two sides: ``1:1:1.055992,2:1:2.174526``).
 
 WHERE. Records go to the side's ``recheck`` file; the engine's collect with PYANTIGEN_PROFILE_RECHECK=1 reads them with the rest. This pass does
 not write the ``recheck`` done flag (a project's continue tool does, and returns at once when it finds it), it writes its own ``rewalk2`` flag,

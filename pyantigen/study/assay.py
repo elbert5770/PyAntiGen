@@ -186,7 +186,7 @@ class DataSource:
     (Protocol.data), for data that need Python to prepare -- unit
     conversion, vehicle correction, a shared time grid. Both may use
     "{attr}" placeholders, so each simulation can name its own table
-    (``input="{silk_data}"`` with a per-cohort ``silk_data`` covariate).
+    (``input="{tracer_data}"`` with a per-cohort ``tracer_data`` covariate).
     """
     file: str = None
     time: str = None

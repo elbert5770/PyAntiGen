@@ -65,8 +65,8 @@ def test_collect_draws_the_waterfall_and_survives_a_plot_failure(tmp_path, monke
 
 def test_waterfall_filename_and_collect_include_project_and_opt_names(tmp_path):
     assert MP.waterfall_filename() == "waterfall.png"
-    assert MP.waterfall_filename("Elbert_Esguerra_20261218_SILK", "silk_appfull_amici_multistart") == (
-        "Elbert_Esguerra_20261218_SILK_silk_appfull_amici_multistart_waterfall.png"
+    assert MP.waterfall_filename("Project_A_Variant", "stage1_amici_multistart") == (
+        "Project_A_Variant_stage1_amici_multistart_waterfall.png"
     )
     assert MP.waterfall_filename("MyProj", None) == "MyProj_waterfall.png"
 

@@ -147,7 +147,7 @@ def _with_true_fluxes(node, reaction_ids):
     """*node*'s mathematics with each reaction id read as the flux of the original time, as a new tree; None if it reads none.
 
     A reaction id in a formula means the reaction's rate. Step 3 of :func:`scale_model` multiplies every rate law by
-    ``sched_Delta``, so a rule that sums fluxes (``BBB_transport := BBBTransport_AB42 + ...``) would read
+    ``sched_Delta``, so a rule that sums fluxes (``uptake := Uptake_A + ...``) would read
     ``Delta`` times the flux, and an output or a rate rule built on it would be wrong by the length of the segment.
     Reading ``(R/sched_Delta)`` instead gives the rule the flux it has in the unscaled model, and the solver
     differentiates the quotient, ``dDelta/dp`` included. Done on the formula text, for the reason given in
