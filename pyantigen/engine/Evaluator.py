@@ -25,7 +25,7 @@ and compile every needed RoadRunner exactly once at startup.
 
 **cloudpickle for the spec, plain pickle for the tasks.** Replicate dicts hold
 callables, and some ``loss_config`` entries are closures produced by factories
-(e.g. ``figure5_loss_config_factory``), which ``pickle`` cannot serialize.
+(e.g. ``dose_loss_config_factory``), which ``pickle`` cannot serialize.
 ``cloudpickle`` can. We serialize the spec once, pass it to the initializer as
 *bytes* (which pickle handles fine), and thereafter send only parameter vectors.
 That keeps per-task IPC tiny.
@@ -749,7 +749,7 @@ class ParallelEvaluator:
 
     # -- lifecycle ---------------------------------------------------------
 
-    # Calibration point: the ~370-species / 978-reaction SILK variant, whose
+    # Calibration point: a model of ~370 species and 978 reactions, whose
     # antimony source is ~124k characters, costs ~0.35 GB per compiled model.
     _REF_MODEL_CHARS = 124_000
     _REF_MODEL_GB = 0.35
@@ -1253,8 +1253,8 @@ def build_eval_spec(
         # cloudpickle will happily carry it -- that is the problem. Shipped, it
         # would resolve each worker's event times against the *parent's*
         # parameter values, and during a profile the worker is by definition
-        # holding a different vector. With SubCut_D1 among the fitted
-        # parameters, the Gantenerumab infusion-off edges would land in the
+        # holding a different vector. With an infusion's duration among the
+        # fitted parameters, its infusion-off edges would land in the
         # wrong place in every worker, silently. It also drags a duplicate
         # RoadRunner (~13 kB per arm) through the spec for nothing.
         # _init_worker re-attaches against the model the worker compiled.

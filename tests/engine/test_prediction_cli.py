@@ -78,7 +78,7 @@ def test_the_stages_run_and_a_member_means_what_the_fit_meant(project):
     w = project["work"]
     model_run(project, "--predict", "ensemble", "--predict-stage", "members", "--predict-store", str(project["store"]), "--predict-out", str(w / "members.json"))
     data = json.load(open(w / "members.json"))
-    assert len(data["members"]) == 9 and data["members"][0]["param"] == "optimum"
+    assert len(data["members"]) == 9 and data["members"][0]["role"] == "optimum" and data["kind"] == "profile"
     for task in (0, 1):                                                             # two tasks share the members; a re-run skips what exists
         model_run(project, "--simulate", "Example", "--predict", "ensemble", "--predict-stage", "run", "--predict-members", str(w / "members.json"),
                   "--predict-out", str(w / "m"), "--predict-task", str(task), "--predict-ntasks", "2")
@@ -87,7 +87,13 @@ def test_the_stages_run_and_a_member_means_what_the_fit_meant(project):
     again = model_run(project, "--simulate", "Example", "--predict", "ensemble", "--predict-stage", "run", "--predict-members", str(w / "members.json"),
                       "--predict-out", str(w / "m"))
     assert "0 member(s) run, 9 already present" in again.stdout
-    by = {(m["param"], m["side"], round(m["x_fixed"] - OPT[0 if m["param"] == "k_A_to_B" else 1], 6)): m["id"] for m in data["members"][1:]}
+    moved = json.load(open(w / "members.json"))
+    moved["members"][4]["values"]["SF"] *= 1.01                                     # a rebuilt members file in the same folder: its old files are not its members
+    json.dump(moved, open(w / "moved.json", "w"))
+    stale = model_run(project, "--simulate", "Example", "--predict", "ensemble", "--predict-stage", "run", "--predict-members", str(w / "moved.json"),
+                      "--predict-out", str(w / "m"), check=False)
+    assert stale.returncode != 0 and "member_4.npz was made with another parameter vector" in stale.stderr
+    by = {(o["param"], o["side"], round(o["x_fixed"] - OPT[0 if o["param"] == "k_A_to_B" else 1], 6)): m["id"] for m in data["members"][1:] for o in [m["origin"]]}
     sf_up, sf_dn = by[("SF", "up", 0.05)], by[("SF", "down", -0.05)]
     b_up, b_dn, b_0 = (line(files, i, "[B] ADpos_Early") for i in (sf_up, sf_dn, 0))
     assert b_up[-1] / b_dn[-1] == pytest.approx(10 ** 0.1, rel=1e-9)               # predicted_B = SF * B / V: the fitted SF reached the model
@@ -96,7 +102,7 @@ def test_the_stages_run_and_a_member_means_what_the_fit_meant(project):
     assert np.max(np.abs(line(files, k_up, "[A] ADpos_Early") - line(files, 0, "[A] ADpos_Early"))) > 1e-3      # and does depend on k_A_to_B
     assert b_0[-1] > 0
 
-    model_run(project, "--predict", "ensemble", "--predict-stage", "band", "--predict-out", str(w / "m"), "--predict-band", str(w / "band.npz"))
+    model_run(project, "--predict", "ensemble", "--predict-stage", "band", "--predict-out", str(w / "m"), "--predict-members", str(w / "members.json"), "--predict-band", str(w / "band.npz"))
     band = PE.read_band(str(w / "band.npz"))
     assert len(band) == 8 and all(np.all(b["hi"] >= b["lo"]) for b in band.values())
     wide = [k for k, b in band.items() if np.max(b["hi"] - b["lo"]) > 0.05 * np.ptp(b["opt"])]
@@ -173,7 +179,7 @@ def test_a_replicate_that_pins_a_fitted_parameter_can_say_so_per_replicate(proje
     w = project["work"]
     model_run(project, "--predict", "ensemble", "--predict-stage", "members", "--predict-store", str(project["store"]), "--predict-out", str(w / "members_p.json"))
     data = json.load(open(w / "members_p.json"))
-    sf_up = next(m["id"] for m in data["members"][1:] if m["param"] == "SF" and m["side"] == "up")
+    sf_up = next(m["id"] for m in data["members"][1:] if m["origin"]["param"] == "SF" and m["origin"]["side"] == "up")
     hooks = project["dir"] / "Modules" / "Predict_hooks.py"
     hooks.write_text("def member_values(member, label, replicate):\n    v = dict(member['values'])\n    if label.startswith('ADneg'):\n        v.pop('SF')          # the neg arms keep their own SF\n    return v\n")
     try:
@@ -199,3 +205,24 @@ def test_plot_note_default_custom_and_none():
     assert plot_note("") == DEFAULT_PLOT_NOTE and plot_note(None) == DEFAULT_PLOT_NOTE
     assert plot_note("exact bands") == "exact bands"
     assert plot_note("none") is None and plot_note(" None ") is None
+
+
+@needs_symlink
+def test_a_model_edited_while_the_members_run_stops_the_task_and_an_edited_project_is_not_mixed_in(project):
+    w = project["work"]
+    model_run(project, "--predict", "ensemble", "--predict-stage", "members", "--predict-store", str(project["store"]), "--predict-out", str(w / "members_e.json"))
+    run = ("--simulate", "Example", "--predict", "ensemble", "--predict-stage", "run", "--predict-members", str(w / "members_e.json"), "--predict-out", str(w / "edited"), "--predict-tree", "edited")
+    manual = next((w / "proj" / "antimony_models" / "Example").glob("*_manual.txt"))
+    before, hooks = manual.read_text(), project["dir"] / "Modules" / "Predict_hooks.py"
+    hooks.write_text(f"def before_member(member):\n    if member['id'] == 0:\n        open({str(manual)!r}, 'a').write('\\nan_edit = 1\\n')\n")
+    try:
+        out = model_run(project, *run, "--predict-only", "0:1:2", check=False)
+    finally:
+        hooks.unlink()
+        manual.write_text(before)
+    assert out.returncode != 0 and "changed while this task was running: stopped before member 1" in out.stderr
+    assert sorted(PE.member_files(str(w / "edited"))) == [0]
+    out = model_run(project, *run, "--predict-only", "0:1", check=False)            # the hooks module is gone: other code than member 0 was made with
+    assert out.returncode != 0 and "another version of the project's Modules" in out.stderr
+    model_run(project, *run, "--predict-only", "0:1", "--predict-allow", "mixed")
+    assert sorted(PE.member_files(str(w / "edited"))) == [0, 1]

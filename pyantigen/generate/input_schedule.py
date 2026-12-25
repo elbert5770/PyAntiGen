@@ -350,7 +350,7 @@ class InputSchedule:
 
     Example
     -------
-    The v4 SILK CSF draw: three switches an hour, two of which move with
+    A repeated fluid draw: three switches an hour, two of which move with
     ``Q_CSF`` and ``V_LP``::
 
         s = InputSchedule({"Q_CSF": 17.395, "V_LP": 6.0, "t_CSFdraw": 0.1, "f_SN": 0.1})
@@ -822,8 +822,8 @@ class InputSchedule:
     def from_antimony_events(cls, text, params, ignore_other=False):
         """A schedule from Antimony event lines ``[name:] at (time >= when): v = expr, w = expr``.
 
-        This is what lets an existing generator (a dosing event, a trial arm, the
-        SILK draws) drive the segment runner without being rewritten. *when* and
+        This is what lets an existing generator (a dosing event, a trial arm, a
+        sampling draw) drive the segment runner without being rewritten. *when* and
         the right-hand sides must be arithmetic (numbers, the names in *params*,
         ``+ - * / **``). In *when*, the numeric terms add up to the fixed part of the
         switch time and every symbolic term becomes a moving quantity, so

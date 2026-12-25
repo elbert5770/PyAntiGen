@@ -38,6 +38,8 @@ replicate dict contract below.
 
 **Optional: `Modules/Predict_hooks.py`.** `Prediction.run_predict` (`Model_run.py --predict ensemble`, see `docs/PREDICTION.md`; `--predict exact` also reads `exact_targets(problem)` from it) imports this
 module if the project has one, and only this module; it may define `before_member(member)` and `prepare_tree(root)`. Its absence is not an error.
+`Model_predict.py KEY STAGE` (`Prediction_command.main`, with the definitions of `Modules/Prediction_registry.py` checked by `Prediction_spec`) runs the same stages with every path chosen for it.
+The stages read and check `members.json` through `Prediction_members` (format 1), and each member file records what it was made from (`Prediction_stamp`: values, figure, model, the project's `Modules/*.py`).
 The prediction stages simulate through the same `EXPERIMENT_dict[KEY]["plot"]` and replicate contract as `--simulate`.
 
 ## `EXPERIMENT_dict` contract

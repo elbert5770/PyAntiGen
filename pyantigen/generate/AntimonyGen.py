@@ -1,8 +1,6 @@
 import os
 
 
-# from Model_Modules.Model_Events import generate_silk_events_from_data
-
 from pyantigen.generate.antimony_utils import load_antimony_files
 
 def AntimonyGen(MODEL_NAME, repo_root=None):

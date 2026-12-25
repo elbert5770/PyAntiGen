@@ -2,7 +2,7 @@
 
 Run from the repository root: python -m pytest tests/engine/test_profile_adaptive.py
 
-From the Elbert_Esguerra_20261121 microglia profile (PYANTIGEN_REQUESTS.md, sections 1 and 3): on a ridge the first hop of 0.5 decades landed at
+From a real 9-parameter profile: on a ridge the first hop of 0.5 decades landed at
 dnll 2.6 without converging, and every later point was chained from it. The walk now goes back to the last settled point and halves the hop; a
 point over the level that did not converge never brackets a crossing (verdict ``unbracketed``); a point under the gradient's measured error floor
 counts as converged within noise; a stall that reproduces itself is not retried.

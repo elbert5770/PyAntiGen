@@ -10,6 +10,63 @@ Model_run.py --simulate KEY --predict ensemble --predict-stage <stage> ...
 `--predict` is `none` by default and changes nothing then. `--predict exact` (the exact prediction profile likelihood, which re-optimizes with the prediction held
 at each value) finds the endpoints the ensemble approximates; see [the exact PPL](#the-exact-prediction-profile-likelihood---predict-exact) at the end.
 
+A project defines its bands in `Modules/Prediction_registry.py` and makes them with one command, `Model_predict.py KEY STAGE`; that is [the next section](#one-command-model_predictpy). The `--predict`
+options of `Model_run.py` are the same stages with every path given by hand.
+
+## One command: `Model_predict.py`
+
+```python
+PREDICTION_REGISTRY = {
+    "tracer_profile": {
+        "pyantigen_prediction": 1,
+        "figure": "Figure_tracer",                                       # a key of EXPERIMENT_dict
+        "source": {"kind": "profile", "store": "results/<MODEL>/profiles/<run>/amici"},
+    },
+    "response_draws": {
+        "pyantigen_prediction": 1,
+        "figure": "Figure_response",
+        "source": {"kind": "file", "path": "data/draws.json", "sha256": "...", "optimum": "hook"},
+        "reduce": {"method": "percentile", "q": [0.025, 0.975]},
+        "graft": [{"from": "tracer_profile", "lines": {"S10.": "M6."}}],
+        "needs": [{"from": "tracer_profile", "files": ["figure/tracer_panel.csv"]}],
+        "plot": {"figure": "Figure_response_pub", "note": "none", "edges": "all"},
+    },
+}
+```
+
+```bash
+python Model_predict.py                           # the definitions
+python Model_predict.py response_draws check      # what it would do; writes nothing
+python Model_predict.py response_draws members
+python Model_predict.py response_draws run --task ${SLURM_ARRAY_TASK_ID:-0} --ntasks ${SLURM_ARRAY_TASK_COUNT:-1}        # in a job array, numbered from 0
+python Model_predict.py response_draws band
+python Model_predict.py response_draws plot
+python Model_predict.py all status                # what exists and whether it is up to date; writes nothing
+```
+
+A new project has a definition that runs as it is, `flipflop_draws` (its draws are made up, not a fit).
+
+| Field | Meaning |
+|---|---|
+| `figure` | the key of `EXPERIMENT_dict` that is simulated for every member |
+| `source` | where the parameter vectors come from. `profile`: a profile `store` and, if not 1.9207, a `level`. `file`: a [members file](#the-members-file), with its `sha256` if it must be that very file. `hook`: `prediction_members(key, options)` of `Modules/Predict_hooks.py` |
+| `source.optimum` | `file` (default): member 0 of the file. `hook`: `prediction_optimum(key, names)` of the hooks module gives the line to draw, for draws that come from another fit. Only for draws |
+| `reduce` | [how the band is reduced](#how-the-band-is-reduced); by default percentiles for draws and the envelope for the points of a profile |
+| `graft` | lines of another definition's band, for a panel drawn from what another figure saved: `{"S10.": "M6."}` copies the lines `S10.<k>` to `M6.<k>`. The other band must be up to date, and the optimum curves must agree where this figure recorded them |
+| `needs` | files of another definition's folder that this figure's plot function reads (a csv or a cache the other figure writes): `{"from": KEY, "files": ["figure/points.csv"]}`. `plot` puts each where the other figure's own run would have left it, `results/<its model>/`, and refuses when that definition's band or figure is missing or out of date |
+| `plot` | `figure` (another key, when the band is drawn by another plot function on the same lines), `note` (`none`: no footnote), `edges` (`all` or a list of axes) |
+| `title`, `description` | text |
+
+An unknown field is an error. Paths are relative to the project's root, so a file from elsewhere is copied into the project first.
+
+Everything of a definition is in `results/predict/<key>_<model>_<source>/`: `spec.json` (the definition as used, the model and the PyAntiGen version), `members.json`, `members/`, `band.npz` and `figure/`. The two
+digests follow the model text and `figure` with `source`, so another model or source gets another folder, and a change of `reduce`, `graft`, `needs` or `plot` needs no new simulation: `band` or `plot` again is enough, and
+`plot` refuses a band that no longer fits the definition. When the source gives other members than the folder has, `members` stops; `--replace` moves the folder aside (it deletes nothing). If the source only gained
+members, they are added.
+
+`members`, `run` and `plot` generate the model files first, as `Model_run.py` does; the other stages take the files as they are. The simulations run in a work tree in `$TMPDIR` (`--work` for another place), which is
+removed at the end. `--allow` is `--predict-allow`, and `run --only 0:1` is a trial.
+
 ## Method
 
 For a model output z = g(theta) at one time, the pointwise 95% interval of the prediction profile likelihood is the range of z over the parameter
@@ -42,7 +99,7 @@ hook understands is therefore fine. A name that changes **nothing** in the model
 member would silently equal the optimum.
 
 **One difference from a fit, and it matters for figures.** A fit applies its parameters to the replicates it fits. A figure also draws arms that are not
-fitted, and such an arm may pin a fitted parameter on purpose (an amyloid-negative arm with its oligomerization rates set to zero). By default a member
+fitted, and such an arm may pin a fitted parameter on purpose (a control arm with some reaction rates set to zero). By default a member
 is applied to every replicate of the figure and so overrides that pin. Only the project knows which parameters an arm pins, so say so in
 `member_values(member, label, replicate)` (below). The `plot` stage is the check: it compares every drawn line with the optimum member's curve and prints a
 `WARNING` when they differ, which is what an unrecognised pin looks like.
@@ -54,13 +111,36 @@ Options carry the prefix `--predict-`. Lists use `:` or `;`, because a `,` is sp
 | Stage | Needs | What it does |
 |---|---|---|
 | `members` | `--predict-store`, `--predict-out` | reads the profile store (`meta.json` and the `<kind>_<k>_<up\|down>` files), writes the members file; the optimum is member 0 |
-| `run` | `--simulate`, `--predict-members`, `--predict-out` | simulates KEY once per member and records the lines its plot function draws as `member_<id>.npz`; `--predict-task I --predict-ntasks N` take members I, I+N, ...; a member whose file exists is skipped, so a requeued task continues; `--predict-only 0:1` is a trial |
-| `band` | `--predict-out`, `--predict-band` | the envelope over the members' lines, the growth of the band with members, `<band>.notes.json` (the range of any number the plot function annotates) |
+| `run` | `--simulate`, `--predict-members`, `--predict-out` | simulates KEY once per member and records the lines its plot function draws as `member_<id>.npz`; `--predict-task I --predict-ntasks N` take members I, I+N, ...; a member whose file exists is skipped if it is [what this run would write](#what-a-member-file-was-made-from), so a requeued task continues; `--predict-only 0:1` is a trial |
+| `band` | `--predict-out`, `--predict-band`; give `--predict-members` too | checks that the folder is one complete set, then the band over the members' lines (`--predict-reduce`, [below](#how-the-band-is-reduced)), the growth of the band with members, `<band>.notes.json` (the range of any number the plot function annotates) |
 | `plot` | `--simulate`, `--predict-band` | simulates KEY once and draws the bands behind its lines, in a private results tree |
 | `fdmembers`, `delta` | store; fd files, `--predict-fim`, `--predict-band` | the delta-method cross-check |
 | `opensides` | `--predict-members`, `--predict-out`, `--predict-band` | on a profile side that ends open, do the curves still move toward its end? |
 
 `--predict-store` is the profile store of the AMICI profile stage (the folder with `meta.json`); `--predict-fim` is its `fim/fim.npz`.
+
+### How the band is reduced
+
+`--predict-reduce` is `minmax` or `percentile[:LO:HI]`; the band file records which, and the plot's default footnote says so.
+
+- `minmax`: the envelope of all members, the optimum included. This is the default for the points of a profile: they are in a confidence set, and their extremes are its extent.
+- `percentile` (2.5 to 97.5 %): pointwise quantiles of the members, as `numpy.quantile` computes them. The optimum is left out, because it is a fit and not a draw. This is the default for members of kind
+  `chain` and `cut`: the extremes of posterior draws grow with their number, and their central 95 % is a credible band under the sampler's prior, which is not the same statement as a profile's interval.
+
+With percentiles the line drawn (the optimum) can lie outside its own band; `band` prints on how many lines it does.
+
+### What a member file was made from
+
+`member_<id>.npz` records the digests of its parameter values, of the model text (comments left out) and of the project's `Modules/*.py`, and the figure. Then:
+
+- `run` skips an existing file only when all four are what it would write; otherwise it stops before simulating anything and says what differs. It also stops when the model files change while it runs.
+- `band`, `delta` and `opensides` refuse files of more than one figure, model or version of `Modules`, and a folder without member 0. With `--predict-members` a member without a file, a file that is no member and a
+  file made from other values are errors too; without it a missing member is only a warning, so give it.
+- An ensemble can be extended: the members file may gain members without its first ones being simulated again.
+- `--predict-allow` accepts what you have judged to be harmless: `partial` (a preview before the run is finished), `unstamped` (files made before this record existed), `mixed` (an edit of the model or of `Modules`
+  that does not touch this figure). Another figure, other values or no optimum are never accepted.
+
+Not recorded: the data files, environment variables your hooks read, and code outside `Modules`. Run an ensemble from a copy of the project that nothing edits.
 
 ### Where the private trees go
 
@@ -91,10 +171,31 @@ If `Modules/Predict_hooks.py` exists it may define any of these (each optional; 
 | `prepare_tree(root, stage)` | with the private results tree, before anything is simulated in it (`stage` is `run` or `plot`) | redirect what the project writes through its own paths; copy a cache the plot function reads |
 | `member_values(member, label, replicate)` | per member and replicate, before it is applied | return the vector applied to that replicate when it is not `member["values"]`: leave out a parameter the replicate pins on purpose, or one the project consumes itself and that is not a model parameter; an empty dict leaves the replicate as built |
 | `before_member(member)` | per member, before it is simulated | per-member work (refit a nuisance factor, say); return a dict of arrays to save into the member's file |
+| `after_member(member, root)` | when the member's figure has been drawn, with its results tree, before its file is written | read what the plot function wrote there (a csv that the next member overwrites) and return a dict of arrays to save into the member's file. Do this here and not at exit: `Model_predict.py` removes the tree |
 | `after_band(files, band_path)` | after `band` writes the band | summarise what `before_member` saved; `files` maps member id to file |
+| `prediction_members(key, options)`, `prediction_optimum(key, names)` | `Model_predict.py`, for a source of kind `hook` and for `"optimum": "hook"` | a members file (`Prediction_members.make`); the linear values of `names` at this fit's optimum |
 | `before_plot(band_path)` | before `plot` simulates | set what the figure needs to match member 0 |
 
-`member` is the entry of the members file: `id`, `param`, `side`, `x_fixed`, `dnll`, `verdict`, `values` (linear parameter values).
+`member` is the entry of the members file (below): `id`, `label`, `dnll`, `values` (linear parameter values) and `origin`, with `param`, `side`, `x_fixed` and `verdict` at the top as well.
+
+## The members file
+
+Every set of parameter vectors a prediction is simulated at has the same file format (`pyantigen.engine.Prediction_members`), whatever made it: `kind` is `profile`, `chain` (states of a Markov
+chain), `cut` (draws of a cut posterior), `ppl` (solved points of an exact prediction profile) or `fd` (finite differences). A project that samples writes one with `make` and `write`, and the `run`,
+`band` and `plot` stages take it as they take a profile's:
+
+```python
+from pyantigen.engine import Prediction_members as PM
+members = [PM.member(0, optimum)] + [PM.member(1 + j, values[s], f"chain {c}", chain=c, step=int(s)) for j, s in enumerate(PM.select_evenly(len(values), 3000, 6))]
+PM.write("members.json", PM.make("chain", names, scales, members, source={"path": chain_file, "sha256": PM.file_sha256(chain_file)},
+                                 selection={"rule": "evenly spaced", "from": 3000, "per_chain": 6}))
+```
+
+- Member 0 is the optimum, the line that is drawn. Every member has exactly the parameters in `names`, all finite.
+- `dnll` is the distance from the optimum on the objective the optimum minimizes, so only profile and ppl members have one. A chain's own value belongs in `origin`: a draw of a d-parameter posterior lies
+  about d/2 nats above the optimum, so most draws are above 1.92, and that is not a reason to drop them. The exact profile's seeded path refuses chain, cut and fd members for the same reason.
+- `weight` is reserved: it must be null until a reducer uses it.
+- Files made before the format are read as they are. One without `scales` can be simulated and reduced; the open-side check and the exact profile, which need them, say so.
 
 ## A run, with a job array
 
@@ -109,7 +210,7 @@ python Model_run.py --predict ensemble --predict-stage members \
 sbatch --array=0-15 member_run.sbatch          # below
 
 # 3. when the array has finished
-python Model_run.py --predict ensemble --predict-stage band --predict-out member_files --predict-band band.npz
+python Model_run.py --predict ensemble --predict-stage band --predict-members members.json --predict-out member_files --predict-band band.npz
 python Model_run.py --simulate KEY --predict ensemble --predict-stage plot --predict-band band.npz
 ```
 
@@ -155,11 +256,11 @@ The project declares them in `Modules/Predict_hooks.py`:
 
 ```python
 def exact_targets(problem):
-    return [{"name": "isf_25h", "replicate": "Gadobutrol_Eide", "func": "peaknorm", "columns": ["[Gadobutrol_BrainISF]"], "times_h": [t_star],
+    return [{"name": "tracer_25h", "replicate": "Tracer_IV", "func": "peaknorm", "columns": ["[Tracer_Central]"], "times_h": [t_star],
              "peak_rows": "data", "positive": True, "figure_key": "M5.2", "plot_t": 25.345}]
 ```
 
-`func` is `"column"` (the first column at the row), `"ratio"` (the first over the second, the second floored at 1e-10), `"peaknorm"` (the column at the first row over its maximum at the replicate's data
+`func` is `"column"` (the first column at the row), `"ratio"` (the first over the second; with `"floor": 1e-10` in the target, the second is taken as no less than that, for a figure that does so), `"peaknorm"` (the column at the first row over its maximum at the replicate's data
 times, `"peak_rows": "data"`), or a callable `h(table, target) -> float` of a `SimTable` whose row i is `times_h[i]`. dg/dtable is taken by central differences in column space and contracted with the AMICI
 sensitivities, so any smooth function of the columns works. `positive` makes u = log g the constrained quantity. `figure_key` and `plot_t` name the ensemble line (a key of the member files) and its time, in the
 figure's own units: the member's g is read there.
@@ -169,7 +270,7 @@ an arm the fit does not score, such as a figure's own run, declared in the same 
 
 ```python
 def exact_simulations(problem):
-    return {"SILK_pos_nolabel": EXPERIMENT_FIGURE.replicates["SILK_pos_nolabel"]}
+    return {"Untreated": EXPERIMENT_FIGURE.replicates["Untreated"]}
 ```
 
 Either case is integrated as a *side simulation*: a second AMICI model of that arm with the targets' columns as outputs, built with the fit's solver settings and not part of the objective, so the fit's own
@@ -185,7 +286,7 @@ def drug_minus_vehicle(tables, tg):
     pct = lambda t: 100.0 * t[tg["columns"][0]][0] / t[tg["columns"][0]][1]      # row 1 is the baseline
     return float(pct(tables["drug"]) - pct(tables["vehicle"]))
 
-{"name": "delta_9h", "replicates": {"drug": [t, t_base], "vehicle": [t, t_base]}, "func": drug_minus_vehicle, "columns": ["[AB40_SP3]"], "positive": False}
+{"name": "delta_9h", "replicates": {"drug": [t, t_base], "vehicle": [t, t_base]}, "func": drug_minus_vehicle, "columns": ["[Biomarker_Central]"], "positive": False}
 ```
 
 A function of the columns can have kinks (the maximum over the data rows switches rows); the gradient then jumps there, and a finite-difference check straddling the kink disagrees by about the size of the jump. The
@@ -197,7 +298,7 @@ audit's smaller step shows whether a mismatch is a kink or an error.
   the ensemble's extent where g is not differentiable, e.g. a tie of the normalization's maximum at the optimum: the delta sd is then about 1e-12); the engine's
   bounded LM solves it. The multiplier lam_u = d dnll / d u is the least-squares fit of the data gradient to du. Convergence is the Newton decrement only (1e-4 nats): the penalty makes the projected gradient a poor test. A solve reports the attained (u, dnll), a true point of the profile, and `dnll_at_target`, which adds
   the multiplier's correction to the target, lam_u (u_target - u). One stage, not two: the former second stage (rho 1e-3) changed the data dnll by about 2e-4 nats, below the bracket's 2e-3 closing tolerance, and
-  cost a third of a solve (an AMICI evaluation is the unit of cost; the silk model took about 160 s).
+  cost a third of a solve (an AMICI evaluation is the unit of cost; about 160 s in a model of some 370 species).
 - **Floor stall.** A solve that ends with "no model decrease available" at a predicted decrease of at most 1e-8 nats and a constraint error `|u - ut| / w <= 1e-3` is at the integration noise and counts as usable
   (`floor_stall` in its record). `multiplier_check` in the result compares each dnll change with the trapezoid of the multipliers between solved points, the test that such a point is on the profile.
 - **Seeded.** With the ensemble, the extreme member on the side is the inside end of the bracket and the warm start. The first target is 10% of the ensemble's extent (its distance from the optimum in u) beyond it, not a
@@ -217,5 +318,5 @@ evaluations (AMICI here, the members' solver) disagree and the endpoint is not a
 ### Store and cost
 
 The store is the profile's with a tag (`PYANTIGEN_PROFILE_STORE_TAG`, default `exact` here): it takes the untagged store's `floors.pkl` (it refuses to calibrate new ones, which would be another likelihood) and anchors on the
-optimum of the fit it was started from; the profile's own store is never written. One AMICI evaluation of a large model is minutes; a side took 1 to 4 hours on one CPU in the Esguerra silk model (18 parameters, about 3 min per
+optimum of the fit it was started from; the profile's own store is never written. One AMICI evaluation of a large model is minutes; a side took 1 to 4 hours on one CPU in a model with 18 fitted parameters (about 3 min per
 evaluation), 2 or 3 solves per side with the seeded path.

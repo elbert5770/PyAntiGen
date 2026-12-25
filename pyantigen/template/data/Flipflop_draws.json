@@ -1,0 +1,558 @@
+{
+ "pyantigen_members": 1,
+ "kind": "chain",
+ "names": [
+  "k_A_to_B",
+  "k_B_to_C",
+  "SF"
+ ],
+ "scales": [
+  "log10",
+  "log10",
+  "log10"
+ ],
+ "source": {
+  "note": "made-up draws for the example, not a posterior (make_flipflop_draws.py)"
+ },
+ "selection": {
+  "rule": "independent lognormal draws",
+  "sd": 0.05,
+  "seed": 20261219
+ },
+ "provenance": {},
+ "members": [
+  {
+   "id": 0,
+   "role": "optimum",
+   "label": "optimum",
+   "values": {
+    "k_A_to_B": 0.35,
+    "k_B_to_C": 0.07,
+    "SF": 1.6
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 1,
+   "role": "member",
+   "label": "draw 0",
+   "values": {
+    "k_A_to_B": 0.33071997,
+    "k_B_to_C": 0.07843766,
+    "SF": 1.58491461
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 2,
+   "role": "member",
+   "label": "draw 1",
+   "values": {
+    "k_A_to_B": 0.39408962,
+    "k_B_to_C": 0.06876775,
+    "SF": 1.73427572
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 3,
+   "role": "member",
+   "label": "draw 2",
+   "values": {
+    "k_A_to_B": 0.36126036,
+    "k_B_to_C": 0.06833817,
+    "SF": 1.56816769
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 4,
+   "role": "member",
+   "label": "draw 3",
+   "values": {
+    "k_A_to_B": 0.35607886,
+    "k_B_to_C": 0.069332,
+    "SF": 1.55203549
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 5,
+   "role": "member",
+   "label": "draw 4",
+   "values": {
+    "k_A_to_B": 0.32556736,
+    "k_B_to_C": 0.06712727,
+    "SF": 1.58597483
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 6,
+   "role": "member",
+   "label": "draw 5",
+   "values": {
+    "k_A_to_B": 0.3443951,
+    "k_B_to_C": 0.06741341,
+    "SF": 1.61321269
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 7,
+   "role": "member",
+   "label": "draw 6",
+   "values": {
+    "k_A_to_B": 0.33884149,
+    "k_B_to_C": 0.06787539,
+    "SF": 1.66927876
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 8,
+   "role": "member",
+   "label": "draw 7",
+   "values": {
+    "k_A_to_B": 0.3324694,
+    "k_B_to_C": 0.07101542,
+    "SF": 1.48055089
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 9,
+   "role": "member",
+   "label": "draw 8",
+   "values": {
+    "k_A_to_B": 0.36972928,
+    "k_B_to_C": 0.06983948,
+    "SF": 1.55956208
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 10,
+   "role": "member",
+   "label": "draw 9",
+   "values": {
+    "k_A_to_B": 0.32529318,
+    "k_B_to_C": 0.06744563,
+    "SF": 1.70683972
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 11,
+   "role": "member",
+   "label": "draw 10",
+   "values": {
+    "k_A_to_B": 0.33944805,
+    "k_B_to_C": 0.06690589,
+    "SF": 1.68657375
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 12,
+   "role": "member",
+   "label": "draw 11",
+   "values": {
+    "k_A_to_B": 0.36070896,
+    "k_B_to_C": 0.07224522,
+    "SF": 1.59180984
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 13,
+   "role": "member",
+   "label": "draw 12",
+   "values": {
+    "k_A_to_B": 0.33386559,
+    "k_B_to_C": 0.0666025,
+    "SF": 1.48975459
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 14,
+   "role": "member",
+   "label": "draw 13",
+   "values": {
+    "k_A_to_B": 0.357332,
+    "k_B_to_C": 0.0763058,
+    "SF": 1.55816858
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 15,
+   "role": "member",
+   "label": "draw 14",
+   "values": {
+    "k_A_to_B": 0.33043101,
+    "k_B_to_C": 0.07121592,
+    "SF": 1.70252746
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 16,
+   "role": "member",
+   "label": "draw 15",
+   "values": {
+    "k_A_to_B": 0.35375221,
+    "k_B_to_C": 0.07854047,
+    "SF": 1.55968954
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 17,
+   "role": "member",
+   "label": "draw 16",
+   "values": {
+    "k_A_to_B": 0.35692253,
+    "k_B_to_C": 0.068423,
+    "SF": 1.71893269
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 18,
+   "role": "member",
+   "label": "draw 17",
+   "values": {
+    "k_A_to_B": 0.37122198,
+    "k_B_to_C": 0.07387971,
+    "SF": 1.61568819
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 19,
+   "role": "member",
+   "label": "draw 18",
+   "values": {
+    "k_A_to_B": 0.31890256,
+    "k_B_to_C": 0.06131988,
+    "SF": 1.6962193
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 20,
+   "role": "member",
+   "label": "draw 19",
+   "values": {
+    "k_A_to_B": 0.33646437,
+    "k_B_to_C": 0.07015076,
+    "SF": 1.54771118
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 21,
+   "role": "member",
+   "label": "draw 20",
+   "values": {
+    "k_A_to_B": 0.35803814,
+    "k_B_to_C": 0.06919286,
+    "SF": 1.60274493
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 22,
+   "role": "member",
+   "label": "draw 21",
+   "values": {
+    "k_A_to_B": 0.37126381,
+    "k_B_to_C": 0.07349003,
+    "SF": 1.61686149
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 23,
+   "role": "member",
+   "label": "draw 22",
+   "values": {
+    "k_A_to_B": 0.33706717,
+    "k_B_to_C": 0.06511536,
+    "SF": 1.68597815
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 24,
+   "role": "member",
+   "label": "draw 23",
+   "values": {
+    "k_A_to_B": 0.36725215,
+    "k_B_to_C": 0.07572241,
+    "SF": 1.61480835
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 25,
+   "role": "member",
+   "label": "draw 24",
+   "values": {
+    "k_A_to_B": 0.38885108,
+    "k_B_to_C": 0.07142499,
+    "SF": 1.67904701
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 26,
+   "role": "member",
+   "label": "draw 25",
+   "values": {
+    "k_A_to_B": 0.36057465,
+    "k_B_to_C": 0.08103674,
+    "SF": 1.64076029
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 27,
+   "role": "member",
+   "label": "draw 26",
+   "values": {
+    "k_A_to_B": 0.36441141,
+    "k_B_to_C": 0.06661633,
+    "SF": 1.60768643
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 28,
+   "role": "member",
+   "label": "draw 27",
+   "values": {
+    "k_A_to_B": 0.34956984,
+    "k_B_to_C": 0.07048855,
+    "SF": 1.51306068
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 29,
+   "role": "member",
+   "label": "draw 28",
+   "values": {
+    "k_A_to_B": 0.33892198,
+    "k_B_to_C": 0.06933686,
+    "SF": 1.6388144
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 30,
+   "role": "member",
+   "label": "draw 29",
+   "values": {
+    "k_A_to_B": 0.36620665,
+    "k_B_to_C": 0.0670777,
+    "SF": 1.64200452
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 31,
+   "role": "member",
+   "label": "draw 30",
+   "values": {
+    "k_A_to_B": 0.41143866,
+    "k_B_to_C": 0.07096112,
+    "SF": 1.48440711
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 32,
+   "role": "member",
+   "label": "draw 31",
+   "values": {
+    "k_A_to_B": 0.36630284,
+    "k_B_to_C": 0.07211825,
+    "SF": 1.47290702
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 33,
+   "role": "member",
+   "label": "draw 32",
+   "values": {
+    "k_A_to_B": 0.33496091,
+    "k_B_to_C": 0.07061834,
+    "SF": 1.57252955
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 34,
+   "role": "member",
+   "label": "draw 33",
+   "values": {
+    "k_A_to_B": 0.33538865,
+    "k_B_to_C": 0.06085586,
+    "SF": 1.48618202
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 35,
+   "role": "member",
+   "label": "draw 34",
+   "values": {
+    "k_A_to_B": 0.35613573,
+    "k_B_to_C": 0.07060517,
+    "SF": 1.47742524
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 36,
+   "role": "member",
+   "label": "draw 35",
+   "values": {
+    "k_A_to_B": 0.33439352,
+    "k_B_to_C": 0.06461388,
+    "SF": 1.62120351
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 37,
+   "role": "member",
+   "label": "draw 36",
+   "values": {
+    "k_A_to_B": 0.33885592,
+    "k_B_to_C": 0.06774724,
+    "SF": 1.76577266
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 38,
+   "role": "member",
+   "label": "draw 37",
+   "values": {
+    "k_A_to_B": 0.35785248,
+    "k_B_to_C": 0.07751228,
+    "SF": 1.49359038
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 39,
+   "role": "member",
+   "label": "draw 38",
+   "values": {
+    "k_A_to_B": 0.38685834,
+    "k_B_to_C": 0.06593353,
+    "SF": 1.48171932
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  },
+  {
+   "id": 40,
+   "role": "member",
+   "label": "draw 39",
+   "values": {
+    "k_A_to_B": 0.35390827,
+    "k_B_to_C": 0.07387139,
+    "SF": 1.60102115
+   },
+   "dnll": null,
+   "weight": null,
+   "origin": {}
+  }
+ ]
+}

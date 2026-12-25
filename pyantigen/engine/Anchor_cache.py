@@ -1,7 +1,7 @@
 """Hessian-derived quantities, cached against the fit they belong to.
 
 The Wald statistics cost ``1 + 2k + 2k(k-1)`` objective evaluations -- 513 on
-the 16-parameter SILK APP spec -- and they are recomputed from scratch on every
+a 16-parameter spec of a large model -- and they are recomputed from scratch on every
 launch. That was tolerable when an evaluation was assumed to cost seconds. It
 is not: the measured cost on that spec is 116 s, so across 39 workers the
 Hessian alone is about 25 minutes, and it is charged again on every link of a

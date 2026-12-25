@@ -87,7 +87,7 @@ def apply_member(r, replicate, member, label=""):
     once per replicate and set of names.
 
     A fit applies its parameters to the replicates it fits. A figure also draws arms that are not fitted, and one of them may pin a fitted parameter on purpose
-    (an amyloid-negative arm with no oligomerization). *member* of ``run_simulation`` may therefore be a callable ``(label, replicate) -> {name: value}`` (an empty
+    (a control arm in which a reaction is switched off). *member* of ``run_simulation`` may therefore be a callable ``(label, replicate) -> {name: value}`` (an empty
     result leaves that replicate as ``Update_parameters`` made it); only the project knows which parameters an arm pins.
     """
     from pyantigen.engine.Parameter_replay import ParameterReplay, unreached

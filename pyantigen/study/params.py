@@ -7,8 +7,8 @@
           pin down is a decision about the fit, not a fact about the papers.
           Values a design FIXES per level live on the factor level
           ("params"), in the Study.
-  Rule    a constraint applied LAST, after every fitted value: "k_oligo1 is
-          0 when amyloid_positive is False". A fact about the design, so it
+  Rule    a constraint applied LAST, after every fitted value: "k_growth is
+          0 when diseased is False". A fact about the design, so it
           lives in the Study. 1.x needed a hook re-run after set_parameters
           for exactly this; here the order is structural.
 
@@ -19,7 +19,7 @@ every parameter the design and the fit set for that simulation, from
 
 It reads nothing from a model instance, so the result cannot depend on what
 a previous evaluation left behind -- the bug class behind the 1.x species
-overlay, amyloid-status and warm-start contamination findings.
+overlay, disease-status and warm-start contamination findings.
 """
 from dataclasses import dataclass, field
 

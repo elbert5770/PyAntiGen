@@ -6,9 +6,9 @@ from pyantigen.engine import Model_cache as _model_cache
 # Magnitude below which a species value is numerical dust rather than a
 # quantity.
 #
-# Seventy years of pre-equilibration does not leave the compartments that hold
-# no material at exactly zero. It leaves them at things like -2.4e-107, and on
-# Lecanemab_10mgkg 94 of 269 species end the pre-dose block negative with 109
+# A long pre-equilibration (seventy years, in the model this was measured on) does not leave the compartments that hold
+# no material at exactly zero. It leaves them at things like -2.4e-107, and in
+# one dosed arm 94 of 269 species end the pre-dose block negative with 109
 # of them below 1e-30. Nothing is wrong with that trajectory -- but when the
 # dose then fires, those species acquire derivatives of order 1e+05 while
 # sitting at 1e-107, so the integrator has to carry them up through roughly a
@@ -19,8 +19,8 @@ from pyantigen.engine import Model_cache as _model_cache
 #
 # The threshold is deliberately far below anything physical. The real
 # pre-dose value of these species is exactly zero, while genuinely small
-# quantities elsewhere in the model reach 1e-15 (AB40_DensePlaqueNumber_BrainISF
-# on the antibody-trial arms). A 1e-12 cut would delete those; 1e-25 cannot
+# quantities elsewhere in that model reach 1e-15 (a number density of
+# deposits). A 1e-12 cut would delete those; 1e-25 cannot
 # reach them and still removes dust that is eighty orders of magnitude smaller.
 _DUST_THRESHOLD = 1e-25
 
@@ -54,7 +54,7 @@ def clamp_state_dust(r, threshold=_DUST_THRESHOLD):
 #
 # There is no lower bound on that product, so a species decaying toward zero
 # drags its own tolerance down with it -- and the tolerance underflows long
-# before the value does. Tracing the vector's floor through one GRADUATE arm:
+# before the value does. Tracing the vector's floor through one dosed arm:
 #
 #     after load or reset()                6.6e-13
 #     after the 72-year pre-equilibration  1.48e-24
@@ -65,11 +65,10 @@ def clamp_state_dust(r, threshold=_DUST_THRESHOLD):
 # At zero, CVODE refuses the call outright: CV_ILL_INPUT from cvInitialSetup,
 # "Initial ewt has component(s) equal to zero (illegal)". That is a
 # start-of-call check, so every r.simulate() is another chance to trip it, and
-# the arms that trip it are the ones that integrate longest. Across the SILK
+# the arms that trip it are the ones that integrate longest. Across four
 # arms the floor tracks follow-up length exactly -- 1.53e-178 at 20 years,
 # 4.33e-230 at 27.8, 3.45e-270 at 35, and 2.07e-308 at 60, which is already
-# subnormal. SILK_young_neg is named for when its labeling starts, not for how
-# long it runs; it runs the longest and it is the one that fails.
+# subnormal: the arm that runs the longest is the one that fails.
 #
 # Re-setting the scalar does not repair the vector, and neither does
 # setIntegrator; only reset() does, by restoring the initial state.
@@ -77,7 +76,7 @@ def clamp_state_dust(r, threshold=_DUST_THRESHOLD):
 # setIntegrator -- so the vector is floored here before each block instead.
 #
 # The value is bounded above by the smallest quantity that carries a result --
-# 1e-15 in this model -- and below by the point where it stops reaching the
+# 1e-15 in that model, so a model in smaller units needs a smaller one -- and below by the point where it stops reaching the
 # tolerances that actually fail. 1e-21 is six orders below that smallest real
 # quantity, so an absolute tolerance there still resolves it to six figures.
 #
@@ -89,10 +88,10 @@ def clamp_state_dust(r, threshold=_DUST_THRESHOLD):
 # region where it no longer engages, which is how 1e-30 came to be a floor that
 # almost never fires on the arms that need it.
 #
-# Measured on the current model, one evaluation of each spec at x0. An earlier
+# Measured on two specs of that model (A: dosed arms; B: no dose), one evaluation of each at x0. An earlier
 # table here recorded 0/18 retries at 1e-30; that no longer reproduces.
 #
-#              microglia_clearance        silk_appfull
+#                       A                      B
 #   floor      blocks   retries        blocks   retries   real obs
 #   1e-30          66        11            85         0        --
 #   1e-27          56         2            85         0   4.8e-09
@@ -100,8 +99,8 @@ def clamp_state_dust(r, threshold=_DUST_THRESHOLD):
 #   1e-21          56         0            85         0   6.6e-09
 #   1e-18          56         0            85         0   6.6e-09
 #
-# At 1e-30 six arms fall into the retry ladder -- all four Aducanumab doses,
-# GRAD_1_Drug and Lecanemab 10 mg/kg -- and the ten extra blocks are the
+# At 1e-30 six arms fall into the retry ladder, all of them
+# dosed, and the ten extra blocks are the
 # subdivisions that follow. Their tolerance minima sit at 1e-24 to 1e-29:
 # above the old floor, so nothing was raised, and below what CVODE can work
 # with. A retry loosens abs_tol to 1e-8 and rel_tol to 1e-10, so that run is
@@ -111,10 +110,10 @@ def clamp_state_dust(r, threshold=_DUST_THRESHOLD):
 # At 1e-21 no arm retries or subdivides. Against the 1e-30 run the joint NLL
 # moves by 1.1e-06 nats, and every state value that differs is a residue around
 # a true zero -- the same population the earlier analysis identified. The
-# largest mover of any size is Antibody_SubCutComp at 3.1e-07, the
+# largest mover of any size is a 3.1e-07 change in the
 # subcutaneous depot after the drug has cleared; the largest quantity that
 # shifts at all is 4.2e-04, by 0.12%. Nothing that carries a result moves.
-# On silk_appfull nothing changes at any floor: no retries anywhere, and
+# On B nothing changes at any floor: no retries anywhere, and
 # observables agree to eight or nine significant figures.
 #
 # 1e-18 also clears the retries but leaves only three figures on a 1e-15
@@ -244,7 +243,7 @@ def floor_tolerance_vector(r, floor=_MIN_ABSOLUTE_TOLERANCE):
 #   * The retry ladder sets the scalar before every attempt, and setting the
 #     scalar re-derives the whole vector from the amounts the model holds
 #     *at that moment* -- the failing state, not the initial one. Measured on
-#     Aducanumab 60 mg/kg: between the segment-start vector and the vector of
+#     one 60 mg/kg arm: between the segment-start vector and the vector of
 #     attempt 2, 176 entries were more than 10x larger and 62 more than 10x
 #     smaller (ratios 1.7e-11 .. 2.9e+07). The floor raised 3 of them. So the
 #     loosened retries do not run at "the same tolerances, looser"; they run at
@@ -254,8 +253,8 @@ def floor_tolerance_vector(r, floor=_MIN_ABSOLUTE_TOLERANCE):
 #     scalar * volume_i for a species that starts at 0 (see the note above
 #     _MIN_ABSOLUTE_TOLERANCE). Every species that starts empty therefore gets
 #     one number, scalar * its compartment volume -- 6.7e-11 at scalar 1e-9 for
-#     the 0.067-volume endosome -- however small it later runs. After the FcRn
-#     saturation front of a 60 mg/kg dose the endosomal antibody species sit at
+#     the 0.067-volume endosome -- however small it later runs. After the
+#     receptor saturation front of that dose the endosomal drug species sit at
 #     1.6e-9 .. 1.3e-8, so that budget is 0.5-4% of their value, and CVODE fails
 #     (CV_ILL_INPUT / CV_TOO_MUCH_ACC) ~200 h after the dose. Lowering the scalar
 #     10x, pinning those five species at 1e-15, or capping every entry at 1e-12
@@ -532,7 +531,7 @@ def _adjust_settings_for_error(err_msg, cur_abs_tol, cur_rel_tol, cur_max_steps,
 # halves the time span recursively to depth 4 with ten more attempts on every
 # piece. That is the right behaviour for a vector someone cares about and the
 # wrong one for a global search, which throws thousands of vectors at the model
-# and expects most of them to be nonsense. Measured on aggregation_silk (the
+# and expects most of them to be nonsense. Measured on one spec (a
 # 6-decade box, 16 parameters): a healthy simulation takes 0.03-0.3 s and needs
 # between 1,500 and 2,200 CVODE steps, while one box vertex failed its first
 # attempt at the 200,000-step limit and was still climbing the ladder more than
@@ -805,9 +804,9 @@ def safe_simulate(r, solver_settings, observed_species, depth=0, label=None):
     # Clamp dust which can cause CVODE ill-defined errors. Done before re-saving
     # so the clamped values become the restore target for subsequent retries.
     #
-    # This used to zero everything below 1e-12, which on the antibody-trial arms
-    # also destroyed genuine quantities: AB40_DensePlaqueNumber_BrainISF sits at
-    # about 1e-15 there, and those arms do reach this path. The threshold now
+    # This used to zero everything below 1e-12, which in some models
+    # also destroys genuine quantities: a number density can sit at about 1e-15,
+    # and arms that have one do reach this path. The threshold now
     # only reaches values that cannot be anything but noise.
     clamp_state_dust(r)
 

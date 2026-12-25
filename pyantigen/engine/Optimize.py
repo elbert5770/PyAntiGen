@@ -159,10 +159,10 @@ def _render_progress_overlay(trace_collector, total_loss, best_loss, eval_n,
     With *blocks* each panel is titled with the block's actual term in the
     objective -- its n, its sigma and its (n/2)log(SSE/n) or SSE/(2 sigma^2)
     -- rather than the trace's legacy per-point chi-square, which is scaled
-    by a heuristic sigma and is not what the fit minimizes. On the
-    aggregation spec that legacy number showed the centiloid block at 6e-6
-    and MFL42 at 0.07 while the centiloid block, at n=501, was the one
-    pinning the fit.
+    by a heuristic sigma and is not what the fit minimizes. On
+    one spec that legacy number showed an imaging block at 6e-6 and a tracer
+    block at 0.07 while the imaging block, at n=501, was the one pinning the
+    fit.
     """
     if not trace_collector or not plot_path or not _progress_overlay_state["enabled"]:
         return
@@ -994,7 +994,7 @@ def concentrated_nll(blocks, include_constant=False):
             # from the unfrozen one it is supposed to reproduce exactly at
             # the optimum, by sum(n*log(sigma_used)) over every floored
             # block -- thousands of nats on a spec with many tightly-floored
-            # SILK blocks.
+            # blocks.
             total += n * np.log(ks) + sse / (2.0 * ks * ks) + _block_log_sigma(v)
             if include_constant:
                 total += 0.5 * n * np.log(2.0 * np.pi)
@@ -2114,7 +2114,7 @@ def _finite_difference_steps(params, epsilon=1e-4, abs_floor=None, scales=None,
     For a **linear** coordinate the step is *relative*, not absolute. The
     obvious rule -- ``eps * max(|p|, 1.0)``, which compute_hessian_manual uses
     -- degenerates into a fixed 1e-5 step for every parameter below 1.0. PBPK
-    rate constants routinely sit at 1e-8 or smaller (AGGREGATION_BOUNDS reaches
+    rate constants routinely sit at 1e-8 or smaller (one project's bounds reach
     1e-12), so that step is many orders of magnitude larger than the parameter:
     it pushes the value negative, trips the ``p <= 0`` guard, and the stencil
     comes back as a wall of 1e10 sentinels.
@@ -2122,8 +2122,8 @@ def _finite_difference_steps(params, epsilon=1e-4, abs_floor=None, scales=None,
     For a **log10** coordinate the step is *absolute*, in decades, and a
     relative rule is actively wrong. In log space the coordinate is log10(p),
     so ``epsilon * |log10(p)|`` scales the step by the parameter's distance
-    from 1.0, which means nothing: on silk_appfull it spread the steps 55-fold
-    and handed the smallest one to IDE_Kcat_ISF_base purely because its value
+    from 1.0, which means nothing: on one spec it spread the steps 55-fold
+    and handed the smallest one to a catalytic rate purely because its value
     happens to sit near 1. A parameter at exactly 1.0 would get a step of zero.
     Log space exists to make coordinates comparable; the step should be too.
 
@@ -2546,7 +2546,7 @@ def _attach_wald_stats(out, nll_func, x, bounds, param_names=None, scales=None,
     see :func:`_transform_wald_to_linear`.
 
     With a *cache*, the whole block is reloaded rather than recomputed when the
-    model, spec, optimum, scaling and bounds are unchanged. On the SILK APP
+    model, spec, optimum, scaling and bounds are unchanged. On a 16-parameter
     spec that is 513 evaluations at 116 s each -- about 25 minutes of a
     four-hour link, paid again by every link of a chain.
     """
@@ -2567,7 +2567,7 @@ def _attach_wald_stats(out, nll_func, x, bounds, param_names=None, scales=None,
         # with p_opt in opt space, so they need the SE in that space too. The
         # reported ``wald_se`` is in linear units, and handing that to a
         # log10-fitted parameter is a units error with a spectacular failure
-        # mode: on PK_Aducanumab it made the grid ~1e4 times too narrow, so
+        # mode: on one pharmacokinetic fit it made the grid ~1e4 times too narrow, so
         # every side "ran out of extension steps" a fraction of a percent from
         # the optimum and the interval came back open. It stayed hidden until
         # parameter_scale switched to "auto" on 2026-08-27, because before that
@@ -4186,7 +4186,7 @@ def _restore_calibration(objective, resume, scales):
     sees and freezes it. A resumed fit whose first evaluation is the best point
     on record would calibrate there, and every value it computed from then on
     would differ from the saved simplex or population energies it is compared
-    against -- measured on aggregation_silk, the same vector scored 2,319 in the
+    against -- measured on one spec, the same vector scored 2,319 in the
     first launch and -59.4 in the resumed one. The fit cache therefore records the
     point the floors were first calibrated at; evaluating it once, on a cleared
     cache and before anything else, reproduces the calibration exactly (the
@@ -4309,7 +4309,7 @@ _DE_DEFAULTS = {
     # log10 parameter) of the starting point rather than over the whole box.
     "init_radius": None,
     # One capped attempt per simulation, in nothing but the search. Measured on
-    # aggregation_silk: healthy simulations need 1,500-2,200 CVODE steps, so
+    # a 16-parameter spec: healthy simulations need 1,500-2,200 CVODE steps, so
     # 10,000 leaves 4.5x headroom. See pyantigen.engine.Simulate "Search mode". None turns
     # it off (and brings back the retry ladder, and the eight-minute evaluations).
     "search_max_steps": 10000,
@@ -4457,9 +4457,9 @@ def _run_fit_differential_evolution(objective, x0, bounds, opt_kw, scales,
                 raise ValueError(
                     f"search_max_steps={cap} is too small for this model: the "
                     f"starting point itself failed under it. Raise it (or set it "
-                    f"to None). A healthy simulation on aggregation_silk needs "
-                    f"1,500-2,200 CVODE steps; measure yours before trusting a "
-                    f"cap.")
+                    f"to None). The default, 10,000, suits models whose healthy "
+                    f"simulations need a few thousand CVODE steps; measure yours "
+                    f"before trusting a cap.")
             print(f"[de] gen {info['gen']:4d}  best {info['best']:.6g}  "
                   f"median(feasible) {info['median_feasible']:.4g}  feasible "
                   f"{info['n_feasible']}/{len(st['pop'])}  failed this gen "
@@ -4523,7 +4523,7 @@ def _enable_preequil_cache(models, active_replicates, param_names, x0_lin,
                            model_text=None, paths=None, events_by_sim=None):
     """Attach a pre-dose cache to each active model, if it is safe to do so.
 
-    The saving is real -- on the twelve-arm microglia group the pre-dose block is
+    The saving is real -- on a fit of twelve dosed arms the pre-dose block is
     about 28% of every objective evaluation, and it is identical every time --
     but it is only sound while no fitted parameter can act before the first dose.
     That is checked here rather than assumed, on one representative arm, and a
@@ -5176,7 +5176,7 @@ def _extension_growth(side, p_opt, is_log, threshold, anchor, default_growth,
     nothing about the curve it is walking. Doubling is far too slow on a flat
     side and overshoots a sharp one, and the cost is not symmetric: a side that
     runs out of ``max_extend`` steps before reaching dNLL 1.9207 reports no
-    confidence bound at all. Ten of the sixteen sides in the last SILK/APP run
+    confidence bound at all. Ten of the sixteen sides in one 16-parameter run
     ended that way, several of them with dNLL still below 0.01, which doubling
     would have needed a dozen more steps to lift.
 
@@ -5543,7 +5543,7 @@ def _warm_simplex(simplex, x_start, travel=None, bounds=None,
     away, a factor of 1.9 in the linear parameter, while one at log10 = 0.01
     gets 0.0005. In fifteen dimensions the optimizer then spends its whole
     budget contracting that back down and never reaches its tolerance, which is
-    what the last SILK/APP run showed: 118 points, every one of them stopped by
+    what one such run showed: 118 points, every one of them stopped by
     the evaluation cap rather than by convergence.
 
     So the neighbour's simplex is reused -- but only after two corrections,
@@ -5551,7 +5551,7 @@ def _warm_simplex(simplex, x_start, travel=None, bounds=None,
 
     SCALE is replaced, not inherited. A converged simplex is the size of the
     convergence tolerance, which is far smaller than the distance to the next
-    point's minimum: measured on the Aducanumab chains the converged diameter
+    point's minimum: measured on a three-parameter fit the converged diameter
     sits near 1e-4 while the step to the next minimum runs from 1e-5 to 9e-2.
     It is therefore rescaled to ``scale`` times *travel*, the distance the seed
     point itself moved, which is the best available estimate of how far the next
@@ -5572,7 +5572,7 @@ def _warm_simplex(simplex, x_start, travel=None, bounds=None,
     that makes the rest of the step cheap.
 
     Note this is a high-dimension failure. At the two nuisance dimensions of the
-    Aducanumab fit the same converged simplexes have a median condition number
+    three-parameter fit the same converged simplexes have a median condition number
     of 3.3, which is why the resume path has carried simplexes for that long
     without anyone seeing this.
 
@@ -6733,7 +6733,7 @@ def _bracket_is_tight(x_in, x_out, p_opt, is_log, rtol):
 
     The profile exists to answer whether a parameter is identifiable and roughly
     where its bound lies, not to pin that bound to five significant figures. One
-    Lecanemab run spent all four of its probes moving a crossing from 0.017920
+    run spent all four of its probes moving a crossing from 0.017920
     to 0.017911 -- 0.05%, on an interval whose own half-width is 25% -- while the
     upper side of the same parameter sat at dNLL 1.05 and never got a single
     evaluation. Stopping at a relative width is what frees that budget for the
@@ -8981,15 +8981,15 @@ def run_optimization_from_groups(
 
     # The legacy / flat replicate route lived here until 2026-09-09: roughly
     # 500 lines that selected replicates by a per-replicate "Opt_group" key and
-    # ran one optimization per group, so that e.g. four antibodies could be
+    # ran one optimization per group, so that e.g. four drugs could be
     # fitted in one process.
     #
     # Removed because nothing could reach it. Model_run always passes an
     # Optimization dataclass, which takes the spec route above, and every entry
     # in OPTIMIZATION_REGISTRY resolves to one. It also carried the second
     # source of truth for which replicates are scored, which is what let
-    # OPTIMIZATION_microglia_clearance name its groups after drugs while every
-    # Figure5 replicate said "Figure5" -- a fit that would have scored nothing,
+    # one optimization name its groups after drugs while every one of its
+    # replicates carried the figure's name -- a fit that would have scored nothing,
     # silently, had this route been live.
     #
     # Running several independent fits is a job for several invocations, which

@@ -192,9 +192,9 @@ def create_project():
     os.makedirs(project_generated_dir, exist_ok=True)
     os.makedirs(project_results_dir, exist_ok=True)
 
-    # Copy Model_generate.py / Model_run.py into project folder (MODEL_NAME derived from folder name at runtime)
+    # Copy Model_generate.py / Model_run.py / Model_predict.py into project folder (MODEL_NAME derived from folder name at runtime)
     if os.path.isdir(example_template):
-        for base in ("Model_generate", "Model_run"):
+        for base in ("Model_generate", "Model_run", "Model_predict"):
             src = os.path.join(example_template, base + ".py")
             if os.path.isfile(src):
                 dst = os.path.join(project_Projects_dir, base + ".py")

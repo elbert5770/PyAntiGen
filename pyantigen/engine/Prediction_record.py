@@ -215,13 +215,14 @@ class BandDrawer:
         return False
 
 
-def record_member(out_dir, member, original, extra=None):
+def record_member(out_dir, member, original, extra=None, after=None):
     """A replacement for a plot function that runs *original* under a :class:`LineRecorder` and saves the member's lines (and the arrays of *extra*) as
-    ``member_<id>.npz`` in *out_dir*, atomically."""
+    ``member_<id>.npz`` in *out_dir*, atomically. *after()*, called when *original* has drawn, may return more arrays for the file (or None)."""
     def recorder(paths, results_dict, *a, **k):
         with LineRecorder() as rec:
             original(paths, results_dict, *a, **k)
+        more = (after() if after is not None else None) or {}
         tmp = os.path.join(out_dir, f"member_{member['id']}.tmp.npz")
-        np.savez_compressed(tmp, **rec.arrays(), **(extra or {}))
+        np.savez_compressed(tmp, **rec.arrays(), **more, **(extra or {}))
         os.replace(tmp, os.path.join(out_dir, f"member_{member['id']}.npz"))
     return recorder

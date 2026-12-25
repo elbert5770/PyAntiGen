@@ -351,7 +351,7 @@ def prefer_pool(n_remaining, t_first, t_eval, n_workers, margin=1.5):
               that loses wastes a full start-up, and a serial pass has no
               failure modes of its own, so a near tie goes to serial.
 
-    Measured on the PK Aducanumab spec, 8 workers: 32 candidates cost 161 s
+    Measured on a small pharmacokinetic spec, 8 workers: 32 candidates cost 161 s
     pooled against about 190 s serial, and 8 cost 132 s against 49 s. The pool
     pays for evaluations that are expensive and numerous, not for many cheap
     ones.

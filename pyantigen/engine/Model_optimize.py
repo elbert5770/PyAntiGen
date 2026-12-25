@@ -372,8 +372,8 @@ def _profile_plot_x(cache, params_estimated, profile_ci=None,
     original fixed window of [0.2, 3.5] was too narrow: it pre-dated the outward
     extension pass, so a crossing at a fifth of the optimum fell off the left
     edge. Spanning every computed point instead was too wide: a grid clipped to
-    a parameter bound a thousand-fold below the optimum -- which is what the
-    GantenerumabIV and Donanemab specs produce -- pushed the whole informative
+    a parameter bound a thousand-fold below the optimum -- which is what
+    weakly identified parameters produce -- pushed the whole informative
     region, crossings included, into a sliver at the right-hand edge.
 
     A side with no crossing has no anchor, so it falls back to how far it was

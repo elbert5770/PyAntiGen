@@ -167,7 +167,7 @@ def test_stuck_guard_compares_targets_not_attained_values():
 
 
 def test_far_failed_step_is_bisected_back():
-    """A step far beyond the level that does not converge (the silk up side: dnll 1129, budget spent) is not retried: the next target is halfway back."""
+    """A step far beyond the level that does not converge (seen: dnll 1129, budget spent) is not retried: the next target is halfway back."""
     a, targets = 1.5, []                                          # the true scale is 3 times the assumed width, so the doubling overshoots
 
     def solve(u, start, retry=False):
@@ -280,13 +280,13 @@ def test_ensemble_seeds_and_the_extreme_member(tmp_path):
     (root / "files").mkdir(parents=True)
     names, scales = ["a", "b"], ["log10", "lin"]
     mem = [{"id": 0, "dnll": 0.0, "values": {"a": 10.0, "b": 1.0}}, {"id": 1, "dnll": 1.5, "values": {"a": 100.0, "b": 2.0}},
-           {"id": 2, "dnll": 1.9, "values": {"a": 1.0, "b": 0.5}}, {"id": 3, "dnll": 2.5, "values": {"a": 1.0, "b": 0.1}}, {"id": 4, "dnll": 1.0}]
+           {"id": 2, "dnll": 1.9, "values": {"a": 1.0, "b": 0.5}}, {"id": 3, "dnll": 2.5, "values": {"a": 1.0, "b": 0.1}}, {"id": 4, "dnll": 1.0, "values": {"a": 2.0, "b": 0.3}}]
     json.dump({"names": names, "scales": scales, "members": mem}, open(root / "members.json", "w"))
-    for i, g in ((0, 1.0), (1, 1.4), (2, 0.7), (3, 0.2), (4, 1.1)):
+    for i, g in ((0, 1.0), (1, 1.4), (2, 0.7), (3, 0.2)):
         np.savez(root / "files" / f"member_{i}.npz", **{"M0.0:t": np.array([0.0, 10.0]), "M0.0:y": np.array([g, g])})
     tg = {"figure_key": "M0.0", "plot_t": 5.0}
     seeds = PP.ensemble_seeds(tg, str(root / "members.json"), str(root / "files"), names, scales)
-    assert [m["id"] for m in seeds] == [0, 1, 2]                                           # outside the level (3) and without parameters (4) are left out
+    assert [m["id"] for m in seeds] == [0, 1, 2]                                           # outside the level (3) and not simulated (4) are left out
     assert seeds[1]["x"] == [2.0, 2.0] and seeds[1]["g"] == pytest.approx(1.4)               # log10 for 'a', as is for 'b'
     up = PP.seed_point(seeds, math.log(1.0), +1, True)
     dn = PP.seed_point(seeds, math.log(1.0), -1, True)
@@ -325,7 +325,7 @@ def test_collect_writes_the_table_of_finished_sides(tmp_path):
 
 
 def test_peaknorm_value_and_gradient():
-    """g = y(t*) / max over the data rows (the Eide panel of Figure_APP_SILK, Loss_config.normalize_to_peak): value, and the gradient through both the t* row and the peak row."""
+    """g = y(t*) / max over the data rows (a tracer panel normalized to its peak): value, and the gradient through both the t* row and the peak row."""
     cols = ["time", "[Gadobutrol_CM]"]
     tbl = np.array([[0.5, 0.4], [1.0, 0.2], [2.0, 0.9], [3.0, 0.5]])           # row 0 is t* (not a data time), rows 1-3 the data times; the peak is row 2
     tg = {"columns": ["[Gadobutrol_CM]"], "times_h": [0.5, 1.0, 2.0, 3.0], "func": "peaknorm"}
@@ -334,6 +334,16 @@ def test_peaknorm_value_and_gradient():
     g, dg = PP.g_and_grad(tg, SimTable(cols, tbl), D, [1.0], ["lin"])
     assert g == pytest.approx(0.4 / 0.9)
     assert dg[0] == pytest.approx((1.0 * 0.9 - 0.4 * 3.0) / 0.81, rel=1e-6)
+
+
+def test_a_ratio_is_floored_only_when_the_target_says_so():
+    cols = ["time", "[A]", "[B]"]
+    tg = {"name": "r", "columns": ["[A]", "[B]"], "times_h": [0.5], "func": "ratio"}
+    small = SimTable(cols, np.array([[0.5, 4e-13, 2e-12]]))                     # a model in small units: its ratio is 0.2, whatever another model's figure floors at
+    assert PP.h_ratio(small, tg) == pytest.approx(0.2)
+    assert PP.h_ratio(small, {**tg, "floor": 1e-10}) == pytest.approx(4e-3)
+    with pytest.raises(RuntimeError, match="target r.*floor"):
+        PP.h_ratio(SimTable(cols, np.array([[0.5, 1.0, 0.0]])), tg)
 
 
 def test_peaknorm_overshoot_between_samples():

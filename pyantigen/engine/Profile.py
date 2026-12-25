@@ -84,8 +84,8 @@ class WalkSettings:
     backfill_rounds: int = 12
     use_tangent: bool = True        # start the first hop (and any step with no pair of usable points to extrapolate from) along the tangent of the profile at the optimum
     tangent_damping: float = 0.5    # ... moving each nuisance this fraction of the tangent's displacement ...
-    tangent_clip: float = 0.5       # ... and by at most this many "decades" (``_unit``): the quadratic model at the optimum is only trustworthy for small hops (stored microglia profile: see docs)
-    first_hop_max: Optional[float] = None   # cap on the first hop, in "decades" (``_unit``); None: 4 x the Wald sd as before. The stored microglia sides say 0.15
+    tangent_clip: float = 0.5       # ... and by at most this many "decades" (``_unit``): the quadratic model at the optimum is only trustworthy for small hops. Tuned on one stored profile (193 points, 9 parameters): see ``predict_start``
+    first_hop_max: Optional[float] = None   # cap on the first hop, in "decades" (``_unit``); None: 4 x the Wald sd as before. The stored sides of that profile say 0.15
     predict_pg_ok: float = 1.0      # a point that did not converge is a usable start only when its projected gradient (nats) is below this: wrong-branch points are not
     stall_pg: float = STALL_PG      # a point the solver gave up on below this projected gradient (nats) is "stalled", not "capped" (see PointRecord.stalled)
     plateau_window: int = 0         # 0: off. The nuisance LM stops a point that gained less than ``plateau_tol`` nats in the last ``plateau_window`` evaluations ...
@@ -98,7 +98,7 @@ class WalkSettings:
     polish_evals: int = 0           # 0: off. Evaluations of a tighter-tolerance polish of a point that stopped under ``polish_pg`` above the noise floor (Profile_lm.LmSettings.polish_evals)
     polish_pg: float = 0.5
     curvature: bool = False         # Profile_amici.run: measure the true second derivative at the optimum (2 evaluations per parameter); J'J leaves out sum r d2r, and for a
-                                    # parameter the others can compensate (the microglia dwell time) that can be nearly all of its curvature. Used by the predictor and,
+                                    # parameter the others can compensate (a dwell time in a state, against the rates in it) that can be nearly all of its curvature. Used by the predictor and,
                                     # as the start of a secant estimate, by every point's solver (LmSettings.second_order)
     curvature_step: float = 0.005   # ... by central differences of J'r this far either side (optimizer space)
     newton_tol: Optional[float] = None      # a point is converged when the predicted gain still to be had is under this (nats); None: LmSettings.newton_tol
@@ -272,7 +272,7 @@ def tangent_matrix(J, x, lb, ub, ridge=1e-9, tol=BOUND_TOL, extra=None):
     From the Gauss-Newton Hessian H = J'J at the optimum (J the residual Jacobian in the optimizer space): minimizing 0.5 d'H d over the nuisance
     part d_N with d_k = 1 gives d_N = -H_NN^-1 H_Nk (the implicit function theorem for the constrained minimum), T[k, k] = 1. A nuisance on a bound at the
     optimum is held there (a zero row). H_NN is regularized by ``ridge`` x its mean diagonal, which keeps a parameter that is flat on its own
-    from blowing the step up; a ridge that involves k itself (the two clearance rates and the gain of the microglia fit enter as products, so the
+    from blowing the step up; a ridge that involves k itself (two clearance rates and a gain that enter as products, so the
     profile of one moves the others 1:1 along it) is exactly what this recovers, because H_NN is regular once k is taken out of it.
     """
     J = np.asarray(J, float)
@@ -310,7 +310,7 @@ def predict_start(pr: ProfileProblem, k, val, pts, direction, st: WalkSettings =
     * *val* between two usable points: linear interpolation between the two nearest;
     * beyond the last usable point: the secant of the last two when they are apart, else the tangent of the profile at the optimum (``pr.tangent``) from the
       last one, damped by ``tangent_damping`` and clipped to ``tangent_clip`` "decades" per nuisance, else the last vector as it is (what the walk did before).
-      The damping and the clip come from the stored microglia profile (193 points, every side, against the FIM at the optimum): the quadratic model is right for
+      The damping and the clip are defaults tuned on one stored profile (193 points, 9 parameters, every side, against the FIM at the optimum): the quadratic model is right for
       the parameters on the ridge (two clearance rates and the gain: 1:1 over more than a decade) and overshoots the ones that saturate (the dwell time: -3.8 per
       decade of the profiled parameter against -1.9 observed), so the full tangent is worse than the optimum's own vector for hops beyond 0.3 decades; half of it,
       clipped to 0.5, cuts the median error of the start by 3x for hops under 0.3 and 1.4x up to 1.3.
@@ -488,7 +488,7 @@ def _settled(rec, st):
     if rec.source == "optimum" or rec.settled(st.settle_pg):
         return True
     # A point this close to the optimum is within its own dnll of the profile (the optimum is the lowest point of every profile), whatever its projected gradient, which in a
-    # flat direction is weighted by a large sd and says 0.1 nats at a dnll of 0.003 (stored microglia profile: 14 of the 15 points under 0.1 sd, 40 evaluations each).
+    # flat direction is weighted by a large sd and says 0.1 nats at a dnll of 0.003 (one stored profile: 14 of the 15 points under 0.1 sd, 40 evaluations each).
     return bool(st.controlled and st.ctl_optimum_bound and rec.usable and -st.settle_pg <= rec.dnll <= st.settle_pg)
 
 
@@ -516,7 +516,7 @@ def _keep_going(pr: ProfileProblem, base: ProfileProblem, req, rec, st: WalkSett
 
     Only a point that ran out of evaluations (``budget``) is continued: a solver that gave up (no model decrease, a runaway damping) reproduces itself from the same
     vector. Each chunk must gain more than ``plateau_tol`` nats or cut the projected gradient by a tenth, or the point is given up; ``ctl_total_evals`` bounds the
-    whole. The projected gradient says nothing about the branch (the points on the dwell-off branch of the microglia profile have a median of 0.016 nats, the ones on
+    whole. The projected gradient says nothing about the branch (the points on the wrong branch of one stored profile have a median of 0.016 nats, the ones on
     the continuation 0.12): that is :func:`_branch_check`'s job, which runs before this. The continuations go to the ``confirm`` records (``cont:<n>:<j>``), which
     the walk reads in place of the probe when they are lower; the best record is returned.
     """
@@ -544,8 +544,8 @@ def _keep_going(pr: ProfileProblem, base: ProfileProblem, req, rec, st: WalkSett
 def _branch_check(pr: ProfileProblem, k, direction, req, rec, st: WalkSettings, store, deadline, say):
     """A point whose nuisance parameters moved ``ctl_branch_jump`` "decades" or more from the start it was given is fitted once more inside a box around that start.
 
-    A jump that size for a hop of a tenth of a decade is the fit leaving the continuation of the profile for another minimum of the nuisance problem (the
-    microglia dwell time: 8 decades down at a profile's first hop, a nat above the profile for every point that followed, because the next points start from it). The
+    A jump that size for a hop of a tenth of a decade is the fit leaving the continuation of the profile for another minimum of the nuisance problem (seen
+    on a dwell time: 8 decades down at a profile's first hop, a nat above the profile for every point that followed, because the next points start from it). The
     refit starts at the start the point was given and may move each nuisance by at most ``ctl_branch_jump`` decades from it (the box is the solver's own bounds
     narrowed, used for this one solve: the side's bounds are not touched). It goes to the ``confirm`` records (``branch:<n>``); the lower of the two is returned.
     """

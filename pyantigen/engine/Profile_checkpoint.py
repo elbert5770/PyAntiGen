@@ -130,10 +130,9 @@ def point_identity(param_idx, x_fixed, n_nuisance, method, param_name, bounds):
     nuisance parameter counts but changes what occupies each slot leaves
     ``param_idx``, ``n`` and ``method`` all unchanged while the meaning of
     every nuisance coordinate changes underneath them. This happened for
-    real the same day -- four independent k_gammasec_*_base constants
-    (silk_appfull, slots 5-8) were replaced by Vm_C99_Abeta_base and the
-    softmax logits y_gammaAB38/40/42, same 18 total, same 17 nuisance, same
-    slots -- and a state resumed from before the change into a run after it
+    real the same day -- four independent rate constants (slots 5-8) were
+    replaced by one total rate and three softmax logits, same 18 total, same
+    17 nuisance, same slots -- and a state resumed from before the change into a run after it
     would have been accepted, with the incumbent vertex it carried never
     revalidated against the new bounds (``pyantigen.engine.Nelder_mead.state_from_json``
     checks shape, not bounds; only a *fresh* ``new_state`` clips). ``bounds``
@@ -268,7 +267,7 @@ def solver_fingerprint(replicates):
     The solver settings are part of the objective, not decoration. Output
     density feeds ``np.interp`` onto the data times, and the tolerances and step
     budget decide what the integrator returns, so changing any of them moves the
-    NLL -- on the SILK spec, dropping the labelling window from 200,000 output
+    NLL -- on one spec, dropping the labelling window from 200,000 output
     points to 10,000 shifts it by about 1.5e-3 nats.
 
     That is small against the 1.9207 threshold and large against nothing at all,
@@ -342,8 +341,8 @@ def _sigma_floor_mode():
 def _stable_key(key):
     """``str(key)`` with every function replaced by its module and name.
 
-    A block key is ``(block, observed_variable)`` and the observable can be a function (a derived quantity such as the
-    centiloid), whose repr carries its memory address: the same problem hashed differently in every process, so every task of
+    A block key is ``(block, observed_variable)`` and the observable can be a function (a derived quantity such as an
+    imaging score), whose repr carries its memory address: the same problem hashed differently in every process, so every task of
     a Slurm array wrote its own directory. A key without a function is unchanged, so existing directories stay valid.
     """
     parts = key if isinstance(key, tuple) else (key,)

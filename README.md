@@ -117,10 +117,12 @@ MyNewModel/
 │   ├── Example/         (full example: generate, run + Modules/)
 │   │   ├── Model_generate.py
 │   │   ├── Model_run.py
+│   │   ├── Model_predict.py (prediction bands)
 │   │   └── Modules/     (Data, Events, Experiment, Loss_config, Optimizer_settings, Plots, ...)
 │   └── MyNewModel/      (same structure, Modules/ pre-populated from Example)
 │       ├── Model_generate.py
 │       ├── Model_run.py
+│       ├── Model_predict.py
 │       └── Modules/     (Data, Events, Experiment, Loss_config, Optimizer_settings, Plots, ...)
 ├── antimony_modules/
 │   └── __init__.py      (plus Basic/ for the example)
@@ -149,6 +151,13 @@ Then, run `Model_run.py` to simulate the Example in Tellurium/RoadRunner:
 
 ```bash
 python Model_run.py --simulate Example
+```
+
+To draw a figure with a prediction band, use `Model_predict.py` (see [docs/PREDICTION.md](docs/PREDICTION.md)):
+
+```bash
+python Model_predict.py                          # the definitions in Modules/Prediction_registry.py
+python Model_predict.py flipflop_draws members   # then: run, band, plot
 ```
 
 To run optimization examples use the --optimize flag:

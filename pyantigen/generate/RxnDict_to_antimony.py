@@ -52,7 +52,7 @@ def extract_species_and_parameters_from_reactions(reaction_string):
         species_parts = re.split(r'[+\->]+', left_side)
         for part in species_parts:
             part = part.strip()
-            # Remove leading digits and whitespace (e.g., '2 AB40_O12_ISF' -> 'AB40_O12_ISF')
+            # Remove leading digits and whitespace (e.g., '2 A_Central' -> 'A_Central')
             part = re.sub(r'^\d+\s*', '', part)
             # Skip empty strings and pure numbers
             if part and not part.isdigit():
@@ -515,9 +515,9 @@ def generate_antimony_from_txt(txt_file_path, name):
     # does not resize the compartment at all.
     #
     # That diverges silently whenever V_<name> is driven by an assignment rule
-    # or is assigned between runs. Measured in the Elbert_Esguerra amyloid model
-    # on 2026-09-08, where V_LV grows with atrophy: at age 72 the LV compartment
-    # was 10.3x smaller than V_LV, so [X_LV] read 10.3x high while the ODEs were
+    # or is assigned between runs. Measured in a model
+    # whose compartment V_C grows with age (2026-09-08): late in the run compartment
+    # C was 10.3x smaller than V_C, so [X_C] read 10.3x high while the ODEs were
     # right.
     #
     # ":=" makes the compartment an assignment-rule variable that tracks its

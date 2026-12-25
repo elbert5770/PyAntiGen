@@ -2,7 +2,7 @@
 
 Selected by ``PYANTIGEN_PROFILE_RECHECK=polish`` in ``Profile.recheck`` (one side per process, as the AMICI profile array tasks run).
 
-WHY. A profile point that is labelled ``not_converged`` is not always one that ran out of evaluations. On a silk profile (2026-11-14, round S1) all 17 points
+WHY. A profile point that is labelled ``not_converged`` is not always one that ran out of evaluations. On one profile (2026-11-14) all 17 points
 that survived :mod:`Profile_continue` stopped with "no model decrease available" (predicted decrease 1e-14 to 3e-12, Levenberg-Marquardt damping 3e5 to 7e7) at a
 projected gradient of 0.012 to 0.065, above the strict test. ``Profile_continue`` refits a point from its own best vector, which stalls at the same place, so it
 reproduces the same dnll to four digits however many evaluations it is given. The engine's own recheck (``Profile.recheck``) tries other starts (the point itself, the
