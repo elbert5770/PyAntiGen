@@ -76,7 +76,12 @@ def add_arguments(parser):
     s.add_argument("--sample-burn", type=int, default=None, help="init: the adapting steps, discarded by the diagnostics (default 500)")
     s.add_argument("--sample-seed", type=int, default=None, help="init: the seed of the run (default 20261220)")
     s.add_argument("--sample-spread", type=float, default=2.0, help="init: how many proposal standard deviations wide the starts are (default 2)")
+    s.add_argument("--sample-start-spread", type=float, default=0.0, help="a cut's sample: start the chain this many proposal standard deviations from its refit instead of at it (default 0); "
+                   "with several tasks holding the same draw, overdispersed starts show whether one chain per draw has mixed")
     s.add_argument("--sample-chain", type=int, default=None, help="sample: which chain, when there is no array task")
+    s.add_argument("--sample-draws", default="", help="a cut: the draws file (python -m pyantigen.engine.Sampling_run draws ...); the problem is the joint one, and the run has one chain per draw "
+                   "(the control last), each task refitting its draw and then sampling from the refit")
+    s.add_argument("--sample-floors", default="", help="init/sample: take this floors.pkl as the store's frozen floors (a joint problem has no profile of its own to take them from)")
     s.add_argument("--sample-no-targets", action="store_true", help="sample: do not evaluate the project's exact targets along the chain (parameters only)")
     g = parser.add_argument_group("--predict ensemble")
     g.add_argument("--predict-stage", choices=STAGES + EXACT_STAGES, help="which stage (required with --predict ensemble or exact)")
@@ -152,8 +157,9 @@ def _check_sample(args, parser):
         parser.error("--sample-steps must be at least 1 and --sample-chains at least 2 (R-hat compares chains with each other)")
     os.environ[SR.ENV_OPTIONS] = json.dumps({
         "stage": args.sample, "problem": args.optimize, "run": args.sample_run, "from": args.sample_from or None, "dir": os.path.abspath(args.sample_dir) if args.sample_dir else None,
-        "chains": args.sample_chains, "steps": args.sample_steps, "burn": args.sample_burn, "seed": args.sample_seed, "spread": args.sample_spread,
-        "chain": args.sample_chain, "targets": not args.sample_no_targets})
+        "chains": args.sample_chains, "steps": args.sample_steps, "burn": args.sample_burn, "seed": args.sample_seed, "spread": args.sample_spread, "start_spread": args.sample_start_spread,
+        "chain": args.sample_chain, "targets": not args.sample_no_targets,
+        "draws": os.path.abspath(args.sample_draws) if args.sample_draws else None, "floors": os.path.abspath(args.sample_floors) if args.sample_floors else None})
     os.environ[SR.ENV_ACTIVE] = "1"
     os.environ.setdefault("PYANTIGEN_SIGMA_FLOOR", "fixed")
     os.environ.setdefault("PYANTIGEN_SKIP_WALD", "1")

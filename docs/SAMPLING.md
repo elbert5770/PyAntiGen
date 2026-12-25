@@ -64,6 +64,38 @@ Flat in `v` is proper there, at the price of saying that the orders of magnitude
 the width of the data's own constraint and `log` is the one to keep. Either way the pair of runs is the prior-sensitivity check a reviewer asks for: `--sample-from` the first run
 and the second one differs in the prior alone.
 
+## A cut: a later stage at draws of an earlier one
+
+A model fitted in stages gives each stage a posterior conditional on the stages before it. A joint posterior would let the later data move the earlier parameters; a *cut*
+(modular Bayes: Plummer 2015, Jacob et al. 2017) forbids that, so the earlier block keeps the posterior its own data gave it and the later block's uncertainty is the conditional
+uncertainty averaged over it. Here that is: draw *k* of the upstream block, hold it, refit the downstream block at that draw, run an ordinary chain from the refit, and pool the chains.
+
+**The project supplies a joint problem**: an optimization whose parameters are the downstream block followed by the upstream ones (and any value a refit should see as a parameter), so
+that a draw is installed by setting parameters rather than recompiling the model. The engine decides the rest: a parameter is *held* if a draw names it, *fixed* if
+`Modules/Predict_hooks.sample_cut(problem)` returns it in `{"fixed": [names]}` (a value the downstream fit keeps at the registry's), and *sampled* otherwise.
+
+```bash
+# the draws: one per chain of the upstream run (chain k mod C, a uniformly random post-burn state, from default_rng([seed, k])), and the control at the upstream optimum
+python -m pyantigen.engine.Sampling_run draws results/sampling/cut/draws.json --n=200 --seed=S --block=silk=results/sampling/silk/mcmc_final
+# a second cut takes the first one's values: --block=silk=like:cut_agg/draws.json --block=agg=results/sampling/cut_agg/run
+
+# the proposal: an ordinary run of the downstream problem alone at the upstream optimum (its pooled covariance is the cut's), then the cut's init: one chain per draw
+Model_run.py --optimize JOINT --backend amici --diagnostics PROFILE_ONLY --no-fit --sample init --sample-run RUN --sample-draws draws.json --sample-from PILOT_RUN_FOLDER --sample-floors FLOORS.pkl
+sbatch --array=0-200 ... --no-fit --sample sample --sample-run RUN --sample-draws draws.json --sample-steps 5000     # task k: refit draw k, then its chain; the last task is the control
+python -m pyantigen.engine.Sampling_run collect results/sampling/JOINT/RUN
+```
+
+A joint problem has no stored fit to reuse, so every stage passes `--no-fit` (without it the run fits all the parameters first, which is hours of work that nothing then uses).
+`--sample-start-spread S` starts a cut's chain `S` proposal standard deviations away from its refit (a fixed function of the seed and the task, so a requeued task starts there again; default 0 = at the refit). A test of mixing is a draws file that holds the same draw in several tasks, run with a spread: chains that started apart and agree have mixed.
+A task writes `refit_<k>.json` once (a requeued task reads it) and then a resumable chain, `chain_<k>.jsonl`. The refit integrates sensitivities for the sampled parameters
+only (`Sampling_cut.own_sensitivities`), which is most of its cost when the held block is large. `--sample-floors` gives the joint problem's store the frozen sigma floors of the problem it
+continues, since it has no profile of its own to take them from; floors calibrated afresh would be another likelihood.
+
+**What `collect` says.** Chains of different draws sample different conditional posteriors, so R-hat *across* them compares unlike things and is not reported. The cut posterior is the
+pool of all draws (mean, 2.5/97.5 percentiles, for parameters and targets); each chain is diagnosed alone (worst split R-hat and least bulk ESS over the draws), beside the refits
+(verdicts, parameters at a bound, the drop in `f` from the control's optimum). With *K* upstream draws the pooled percentiles rest on *K* conditional posteriors, so the upstream
+sample size, not the length of the chains, limits the outer edge of a band.
+
 ## What the project supplies
 
 Nothing, beyond the fit itself (`sample_prior` above is optional). If `Modules/Predict_hooks.py` declares `exact_targets(problem)` for the exact PPL, those targets are evaluated along the chain from the same

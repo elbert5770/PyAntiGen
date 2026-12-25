@@ -25,6 +25,7 @@ import sys
 import numpy as np
 
 from pyantigen.engine import Sampling as S
+from pyantigen.engine import Sampling_cut as Cut
 
 ENV_OPTIONS = "PYANTIGEN_SAMPLE"              # the options of the stage, JSON, set by Prediction.check_arguments
 ENV_ACTIVE = "PYANTIGEN_SAMPLE_ACTIVE"        # set beside it, so the profile stage knows to run this instead of the walk
@@ -125,7 +126,9 @@ def build_evaluator(opt, provider, scales, log=print):
     ev = PX.make_evaluator({"problem": opt.get("problem")}, provider, scales, targets, log=log)
     ev.add_times()
     names = [t["name"] for t in targets]
-    mode = sensitivity_switch(list(provider.sims.values()) + list(getattr(ev, "side", {}).values()))
+    sims = list(provider.sims.values()) + list(getattr(ev, "side", {}).values())
+    mode = sensitivity_switch(sims)
+    mode["sims"] = sims
 
     def evaluate(x):
         try:
@@ -141,12 +144,24 @@ def sensitivity_switch(sims):
     """Make every simulation integrate without sensitivities, and return the switch ``{"sens": False}`` that turns them back on.
 
     A step of a chain needs values, not derivatives, and the sensitivities are most of its cost: on this project's SILK fit a step takes 2.7 s without them and 160 s with them.
-    While the switch is False the derivatives handed back are zero, so the Jacobian and the targets' gradients must not be used; the values are unaffected."""
-    mode = {"sens": False}
+    While the switch is False the derivatives handed back are zero, so the Jacobian and the targets' gradients must not be used; the values are unaffected.
+
+    ``mode["only"]``, ``{id(simulation): {model parameters}}`` (see :func:`pyantigen.engine.Sampling_cut.own_sensitivities`), limits the integration to the parameters a refit moves
+    when the sensitivities are on; the others' columns are zero. It is the cost of a cut's refit: 9 of 29 parameters are free, the other 20 are held at a draw."""
+    mode = {"sens": False, "only": None}
     for sim in sims:
-        def run_outputs(*a, _orig=sim.runner.run_outputs, _n=len(sim.free), **k):
+        def run_outputs(*a, _orig=sim.runner.run_outputs, _n=len(sim.free), _id=id(sim), **k):
             if mode["sens"]:
-                return _orig(*a, **k)
+                only = (mode.get("only") or {}).get(_id)
+                if only is None or k.get("wrt") is None:
+                    return _orig(*a, **k)
+                wrt = list(k["wrt"])
+                k["wrt"] = [p for p in wrt if p in only]
+                Y, D = _orig(*a, **k)
+                out = np.zeros((Y.shape[0], Y.shape[1], len(wrt)))
+                for j, p in enumerate(k["wrt"]):
+                    out[:, :, wrt.index(p)] = D[:, :, j]
+                return Y, out
             k["wrt"] = []
             Y, _S = _orig(*a, **k)
             return Y, np.zeros((Y.shape[0], Y.shape[1], _n))
@@ -154,9 +169,9 @@ def sensitivity_switch(sims):
     return mode
 
 
-def fisher(ev, mode, xb):
+def fisher(ev, mode, xb, cols=None):
     """``J'J`` at the optimum from the AMICI residual Jacobian: with every sigma fixed, ``f = const + 0.5 r.r``, so this is the Fisher information exactly
-    (:mod:`pyantigen.engine.Fim`), in the optimizer's space."""
+    (:mod:`pyantigen.engine.Fim`), in the optimizer's space; *cols* keeps the columns of the parameters that are sampled (a cut holds the rest)."""
     mode["sens"] = True
     try:
         out = ev.full(np.asarray(xb, float), names=[])
@@ -166,6 +181,8 @@ def fisher(ev, mode, xb):
         raise RuntimeError("the objective cannot be evaluated at the optimum: the proposal has nothing to be built from")
     _f, _r, J, _g = out
     J = np.asarray(J, float)
+    if cols is not None:
+        J = J[:, cols]
     return J.T @ J
 
 
@@ -176,6 +193,8 @@ def fisher(ev, mode, xb):
 def stage_init(opt, provider, names, lb, ub, scales, xb, store_dir, meta, log):
     """The proposal and the starts of a run, in ``init.npz``. With ``from`` the proposal is instead the covariance of the named run's post-burn draws and the starts are its
     chains' last states, with another seed (the same seed would replay the random numbers that produced those states)."""
+    if opt.get("draws"):
+        return stage_init_cut(opt, provider, names, lb, ub, scales, xb, store_dir, meta, log)
     folder = out_dir(opt)
     path = os.path.join(folder, "init.npz")
     if os.path.exists(path):
@@ -221,6 +240,8 @@ def stage_sample(opt, provider, names, lb, ub, scales, xb, store_dir, meta, log)
     """One chain of the run: the array task's index, or ``--sample-chain``. Resumable; call it again with more steps to extend."""
     folder = out_dir(opt)
     I = dict(np.load(os.path.join(folder, "init.npz"), allow_pickle=False))
+    if "cut" in I:
+        return stage_sample_cut(opt, provider, names, lb, ub, scales, xb, store_dir, meta, log, I)
     chain = opt.get("chain")
     chain = int(chain) if chain is not None else int(os.environ.get("SLURM_ARRAY_TASK_ID", 0))
     if not 0 <= chain < int(I["chains"]):
@@ -244,7 +265,191 @@ def stage_sample(opt, provider, names, lb, ub, scales, xb, store_dir, meta, log)
     return {"f0": f_here}
 
 
+# ----------------------------------------------------------------------------------------------------------------------------------------------
+# A cut: the upstream block held at a draw, the rest refitted and sampled (pyantigen.engine.Sampling_cut)
+# ----------------------------------------------------------------------------------------------------------------------------------------------
+
+def project_cut(problem):
+    """The parameters of the joint *problem* that no draw moves and no chain samples, from ``Modules.Predict_hooks.sample_cut(problem)`` -> ``{"fixed": [names]}``: values the
+    downstream fit holds at the registry's (a plasma rate constant that reaches the loss only weakly, say). None without the hook."""
+    from pyantigen.engine import Prediction
+    hooks = Prediction.project_hooks()
+    fn = getattr(hooks, "sample_cut", None) if hooks is not None else None
+    return [str(n) for n in dict(fn(problem) or {}).get("fixed", [])] if fn is not None else []
+
+
+def cut_split(path, problem, names):
+    """``(draws, own, fixed)``: the draws file, the indices of the parameters the chains sample, and the names the project holds fixed. Every draw must hold the same names."""
+    D = json.load(open(path))
+    if len(D.get("draws", [])) < 2:
+        raise RuntimeError(f"{path}: a cut needs at least one draw and the control")
+    fixed = project_cut(problem)
+    held = [sorted(Cut.held_values(d)) for d in D["draws"]]
+    if any(h != held[-1] for h in held):
+        raise RuntimeError(f"{path}: the draws do not all hold the same parameters")
+    return D, Cut.own_index([str(n) for n in names], set(held[-1]), fixed), fixed
+
+
+def stage_init_cut(opt, provider, names, lb, ub, scales, xb, store_dir, meta, log):
+    """``init`` of a cut run: one chain per draw of ``--sample-draws`` (the control last), over the parameters the draws do not hold. The proposal is the pooled covariance of the
+    ``--sample-from`` run, which must have sampled those parameters (an ordinary run of the downstream problem at the upstream optimum), or else ``J'J`` at the control draw. The chains
+    do not start in ``init.npz``: each task refits its own draw first, from the optimum the proposal is centred on."""
+    folder = out_dir(opt)
+    path = os.path.join(folder, "init.npz")
+    if os.path.exists(path):
+        raise SystemExit(f"{path} exists: give --sample-run another name, or move the folder away, to start new chains")
+    names, scales = [str(n) for n in names], [str(s) for s in scales]
+    D, own, fixed = cut_split(opt["draws"], opt.get("problem"), names)
+    chains = len(D["draws"])
+    burn = S.BURN if opt.get("burn") is None else int(opt["burn"])
+    seed = SEED if opt.get("seed") is None else int(opt["seed"])
+    measures, lb, ub = project_prior(opt.get("problem"), names, scales, lb, ub, log=log)
+    evaluate, ev, mode = build_evaluator(opt, provider, scales, log=log)
+    base = Cut.held_vector(names, scales, np.asarray(xb, float), Cut.held_values(D["draws"][-1]))
+    res = evaluate(base)
+    if res is None:
+        raise RuntimeError("the objective cannot be evaluated at the optimum with the control draw held")
+    f0 = float(res[0])
+    own_names, own_scales = [names[i] for i in own], [scales[i] for i in own]
+    xo = base[own]
+    source = opt.get("from")
+    if source:
+        root = repo_root()
+        src = next((c for c in (source, os.path.join(root, source), os.path.join(root, "results", "sampling", opt.get("problem") or "", source))
+                    if os.path.isfile(os.path.join(c, "init.npz"))), None)
+        if src is None:
+            raise RuntimeError(f"--sample-from {source}: no finished run with an init.npz there, or under the repository's results/sampling")
+        I = Cut.load_init(src)
+        if I["names"] != own_names:
+            raise RuntimeError(f"{src} sampled {', '.join(I['names'])}; the cut samples {', '.join(own_names)}")
+        files = chain_files(src, int(I["chains"]))
+        X, _G, n = S.draws(files, burn=int(I["burn"]))
+        L = S.pooled_proposal(X.reshape(-1, X.shape[2]))
+        note = f"proposal: the covariance of {X.shape[0] * X.shape[1]} draws of {src} (steps {int(I['burn'])}-{n}); f there at its optimum {float(I['f0']):.6f}"
+    else:
+        mode["sens"], mode["only"] = True, None
+        L = S.proposal_from_fisher(fisher(ev, mode, base, cols=own))
+        note = "proposal: J'J at the control draw"
+    log(f"[cut] {chains - 1} draws and the control, {len(own)} parameters sampled ({', '.join(own_names)}), {len(names) - len(own)} held ({len(fixed)} of them fixed by the project)")
+    np.savez(path, x0=np.tile(xo, (chains, 1)), L=L, lb=np.asarray(lb, float)[own], ub=np.asarray(ub, float)[own], x_hat=xo, f0=f0, names=np.array(own_names),
+             scales=np.array(own_scales), measures=np.array([measures[i] for i in own]), seed=seed, chains=chains, burn=burn, cut=1, draws=os.path.abspath(opt["draws"]),
+             joint_names=np.array(names), fixed=np.array(fixed, dtype=str))
+    log(f"[cut] {note}; f at the control draw {f0:.9f} -> {path}")
+    return {"f0": f0}
+
+
+def refit_draw(evaluate_full, ev, mode, base, own, lb, ub, task, folder, log):
+    """The downstream optimum at one draw: Levenberg-Marquardt over the sampled parameters from the control's optimum with the draw held, once (``refit_<task>.json``; a requeued task
+    reads it instead of repeating the integration). Sensitivities are integrated for the sampled parameters only."""
+    from pyantigen.engine.Profile_lm import LmSettings, minimize
+    path = os.path.join(folder, f"refit_{task}.json")
+    if os.path.exists(path):
+        return json.load(open(path))
+    lo, hi = np.full(len(base), -np.inf), np.full(len(base), np.inf)
+    lo[own], hi[own] = lb, ub
+
+    def lm(x):
+        try:
+            out = ev.full(np.asarray(x, float), names=[])
+        except (ValueError, ZeroDivisionError, OverflowError, FloatingPointError) as exc:
+            log(f"[cut] evaluation failed: {type(exc).__name__}: {str(exc)[:160]}")
+            return None
+        return None if out is None else (out[0], out[1], out[2])
+
+    f_start = evaluate_full(base)
+    mode["sens"] = True
+    try:
+        res = minimize(lm, base, lo, hi, np.asarray(own, int), settings=LmSettings(max_evals=150), log=lambda m: log(f"[cut] {m}"))
+    finally:
+        mode["sens"] = False
+    if not math.isfinite(res.f):
+        raise RuntimeError(f"draw {task}: no evaluable point in the refit")
+    x = np.asarray(res.x, float)
+    held_moved = np.max(np.abs(np.delete(x, own) - np.delete(base, own))) if len(own) < len(x) else 0.0
+    if held_moved > 0:
+        raise RuntimeError(f"draw {task}: a held value moved during the refit")
+    f_end = evaluate_full(x)
+    rec = {"task": task, "x": x[own].tolist(), "f": None if f_end is None else float(f_end[0]), "f_start": None if f_start is None else float(f_start[0]),
+           "verdict": str(res.verdict), "evals": int(res.evals), "at_bound": [i for j, i in enumerate(own) if min(x[i] - lb[j], ub[j] - x[i]) < 1e-6]}
+    tmp = f"{path}.{os.getpid()}.tmp"
+    json.dump(rec, open(tmp, "w"), indent=1)
+    os.replace(tmp, path)
+    return rec
+
+
+def stage_sample_cut(opt, provider, names, lb, ub, scales, xb, store_dir, meta, log, I):
+    """One draw of a cut: hold it, refit the sampled parameters, then run the chain from the refit. The task's index is the draw's (the control is the last)."""
+    folder = out_dir(opt)
+    names, scales = [str(n) for n in names], [str(s) for s in scales]
+    task = opt.get("chain")
+    task = int(task) if task is not None else int(os.environ.get("SLURM_ARRAY_TASK_ID", 0))
+    if not 0 <= task < int(I["chains"]):
+        raise RuntimeError(f"draw {task}: the run has {int(I['chains'])} draws and the control")
+    if names != [str(n) for n in I["joint_names"]]:
+        raise RuntimeError(f"{folder}/init.npz was built for other parameters")
+    D, own, fixed = cut_split(str(I["draws"]), opt.get("problem"), names)
+    if [names[i] for i in own] != [str(n) for n in I["names"]] or fixed != [str(n) for n in I["fixed"]]:
+        raise RuntimeError(f"{folder}/init.npz: the split into sampled, held and fixed parameters is not the one the run was started with")
+    held = Cut.held_values(D["draws"][task])
+    base = Cut.held_vector(names, scales, np.asarray(xb, float), held)
+    base[own] = I["x_hat"]
+    evaluate, ev, mode = build_evaluator(opt, provider, scales, log=log)
+    mode["only"] = Cut.own_sensitivities(mode["sims"], names, scales, base, own)
+
+    def full(x):
+        return evaluate(np.asarray(x, float))
+
+    lbo, ubo = np.asarray(I["lb"], float), np.asarray(I["ub"], float)
+    rec = refit_draw(full, ev, mode, base, own, lbo, ubo, task, folder, log)
+    log(f"[cut] draw {task}{' (the control)' if D['draws'][task].get('control') else ''}: refit f {rec['f']:.6f} from {rec['f_start']:.6f}, {rec['verdict']}, {rec['evals']} evaluations"
+        + (f", at a bound: {', '.join(names[i] for i in rec['at_bound'])}" if rec["at_bound"] else ""))
+    x_opt = np.asarray(rec["x"], float)
+
+    def evaluate_own(y):
+        x = base.copy()
+        x[own] = y
+        return full(x)
+
+    here = evaluate_own(x_opt)
+    if here is None or abs(float(here[0]) - float(rec["f"])) > 1e-2:
+        raise RuntimeError(f"f at the refit optimum differs from the refit's own value ({here!r} against {rec['f']}): the objective is not the one the refit used")
+    measures = [str(m) for m in I["measures"]]
+    log_prior = S.measure_log_prior(I["scales"], measures)
+    steps = int(opt.get("steps", 2000))
+    x_start = x_opt
+    spread = float(opt.get("start_spread") or 0.0)
+    if spread > 0:                                         # overdispersed starts (a test of mixing): a fixed function of the run's seed and the task, so a requeued task starts where it did
+        x_start = S.starts_from_proposal(x_opt, I["L"], 1, lbo, ubo, seed=[int(I["seed"]), task, 7], spread=spread)[0]
+        log(f"[cut] draw {task}: the chain starts {spread} proposal standard deviations from the refit")
+    added = S.run_chain(evaluate_own, os.path.join(folder, f"chain_{task}.jsonl"), task, x_start, I["L"], lbo, ubo, steps, burn=int(I["burn"]), seed=int(I["seed"]), log=log, log_prior=log_prior)
+    log(f"[cut] draw {task}: {added} step(s) added, {steps} asked for")
+    return {"f0": float(I["f0"])}
+
+
 STAGE_FUNCS = {"init": stage_init, "sample": stage_sample}
+
+
+def seed_floors(store_dir, src, log):
+    """``--sample-floors FILE``: a joint problem has a store of its own, with no profile to take frozen floors from, and floors calibrated afresh would be another likelihood. This
+    gives the store the floors of the problem it continues (the downstream fit's own profile store). An existing ``floors.pkl`` is kept: the first task's wins, as everywhere."""
+    if not src:
+        return
+    import shutil
+    dst = os.path.join(store_dir, "floors.pkl")
+    if os.path.exists(dst):
+        return
+    if not os.path.exists(src):
+        raise RuntimeError(f"--sample-floors {src}: no such file (refusing to calibrate other floors)")
+    os.makedirs(store_dir, exist_ok=True)
+    tmp = f"{dst}.{os.getpid()}.tmp"
+    shutil.copyfile(src, tmp)
+    try:
+        os.link(tmp, dst)
+    except FileExistsError:
+        pass
+    finally:
+        os.remove(tmp)
+    log(f"[cut] floors.pkl taken from {src}")
 
 
 def run_in_profile_stage(provider, names, bounds, scales, res_x, store_dir, fit_method=None, log=print):
@@ -254,6 +459,7 @@ def run_in_profile_stage(provider, names, bounds, scales, res_x, store_dir, fit_
     opt = read_options()
     lb, ub = PX._bounds(bounds)
     xb = np.asarray(res_x, float)
+    seed_floors(store_dir, opt.get("floors"), log)
     PX.share_floors(store_dir, log)
     stamp = PA.use_floors(store_dir, log)
     PA.check_anchor(store_dir, xb, fit_method=fit_method)
@@ -274,6 +480,8 @@ def collect(folder, burn=None, upto=None):
     I = dict(np.load(os.path.join(folder, "init.npz"), allow_pickle=False))
     names = [str(n) for n in I["names"]]
     files = chain_files(folder, int(I["chains"]))
+    if "cut" in I:
+        return collect_cut(folder, I, names, files, int(I["burn"]) if burn is None else int(burn), upto)
     out = S.summarize(files, names, burn=int(I["burn"]) if burn is None else int(burn), upto=upto)
     out["optimum"] = {n: float(v) for n, v in zip(names, I["x_hat"])}
     out["f0"] = float(I["f0"])
@@ -290,10 +498,141 @@ def collect(folder, burn=None, upto=None):
     return out
 
 
+def collect_cut(folder, I, names, files, burn, upto=None):
+    """The summary of a cut run. Its chains sample different conditional posteriors, so R-hat across them is not a diagnostic and none is reported: the posterior is the pool of the
+    draws of all chains (mean and 2.5/97.5 percentiles), and each chain is diagnosed alone -- the worst split R-hat and the least bulk ESS over the draws -- beside the refits."""
+    # the control holds the upstream block at its optimum: it checks the joint problem and is not a draw of the upstream posterior, so it is left out of the pool and the diagnostics
+    D = json.load(open(str(I["draws"])))["draws"]
+    ctl = [t for t, d in enumerate(D) if d.get("control")]
+    if len(D) != len(files):
+        raise RuntimeError(f"{folder}: the draws file has {len(D)} draws and the run {len(files)} chains")
+    pooled = [p for t, p in enumerate(files) if t not in ctl]
+    X, G, n = S.draws(pooled, burn=burn, upto=upto)
+    pool = lambda a: {"mean": float(a.mean()), "q2.5": float(np.quantile(a, 0.025)), "q97.5": float(np.quantile(a, 0.975))}
+    out = {"cut": True, "chains": len(files), "draws": len(pooled), "control": ctl, "steps_per_chain": n, "burn": burn, "draws_kept": int(X.shape[0] * X.shape[1]),
+           "parameters": {str(nm): pool(X[:, :, i]) for i, nm in enumerate(names)}, "targets": {k: pool(v) for k, v in G.items()}}
+    recs = [S.read_chain(p) for p in pooled]
+    after = [[r for r in c if r["step"] >= burn] for c in recs]
+    kept = sum(len(c) for c in after)
+    out["acceptance_after_burn"] = (sum(r["accepted"] for c in after for r in c) / kept) if kept else math.nan
+    out["outside"] = sum(r["outcome"] == "outside" for c in after for r in c)
+    out["failed"] = sum(r["outcome"] == "failed" for c in after for r in c)
+    diag = Cut.per_draw_diagnostics(pooled, names, burn)
+    for nm, d in diag.items():
+        out["parameters"][nm].update(d)
+    out["rhat_max"] = max((d["rhat_worst"] for d in diag.values() if math.isfinite(d["rhat_worst"])), default=math.nan)
+    out["optimum"] = {n_: float(v) for n_, v in zip(names, I["x_hat"])}
+    out["f0"] = float(I["f0"])
+    measures = [str(m) for m in I["measures"]] if "measures" in I else ["log"] * len(names)
+    out["prior"] = {n_: {"measure": m, "lb": float(a), "ub": float(b)} for n_, m, a, b in zip(names, measures, I["lb"], I["ub"])}
+    refits = []
+    for t in range(len(files)):
+        rp = os.path.join(folder, f"refit_{t}.json")
+        if os.path.exists(rp):
+            refits.append(json.load(open(rp)))
+    joint = [str(n_) for n_ in I["joint_names"]]
+    bound = {}
+    for r in refits:
+        for i in r["at_bound"]:
+            bound[joint[i]] = bound.get(joint[i], 0) + 1
+    verdicts = {}
+    for r in refits:
+        verdicts[r["verdict"]] = verdicts.get(r["verdict"], 0) + 1
+    # a draw's cost is how much worse its refit ends than the control's (the upstream optimum)
+    cost = ([r["f"] - refits[ctl[0]]["f"] for t, r in enumerate(refits) if t not in ctl]) if len(refits) == len(files) and len(ctl) == 1 else []
+    out["refits"] = {"done": len(refits), "verdicts": verdicts, "at_bound": bound,
+                     "f_drop_median": float(np.median([r["f_start"] - r["f"] for r in refits])) if refits else math.nan,
+                     "cost_median": float(np.median(cost)) if cost else math.nan,
+                     "cost_max": float(np.max(cost)) if cost else math.nan}
+    json.dump(out, open(os.path.join(folder, "summary.json"), "w"), indent=1)
+    with open(os.path.join(folder, "parameters.csv"), "w", newline="") as fh:
+        wr = csv.writer(fh)
+        wr.writerow(["kind", "name", "optimum", "mean", "q2.5", "q97.5", "rhat_within_worst", "ess_bulk_min", "ess_bulk_median"])
+        for kind, rows in (("parameter", out["parameters"]), ("target", out["targets"])):
+            for n_, v in rows.items():
+                wr.writerow([kind, n_, out["optimum"].get(n_, ""), v["mean"], v["q2.5"], v["q97.5"], round(v["rhat_worst"], 4) if "rhat_worst" in v else "",
+                             round(v["ess_bulk_min"], 0) if "ess_bulk_min" in v else "", round(v["ess_bulk_median"], 0) if "ess_bulk_median" in v else ""])
+    return out
+
+
+def draws_command(argv):
+    """``draws OUT.json --n N --seed S --block NAME=RUN_FOLDER [--block NAME=like:DRAWS.json[:BLOCK]]``: the draws file of a cut (:func:`pyantigen.engine.Sampling_cut.make_draws`)."""
+    if len(argv) < 1 or argv[0].startswith("--"):
+        raise SystemExit("usage: python -m pyantigen.engine.Sampling_run draws OUT.json --n N [--seed S] --block NAME=RUN_FOLDER [--block NAME=like:DRAWS.json[:BLOCK]]")
+    path, n, seed, blocks = argv[0], None, SEED, []
+    for a in argv[1:]:
+        if a.startswith("--n="):
+            n = int(a.split("=", 1)[1])
+        elif a.startswith("--seed="):
+            seed = int(a.split("=", 1)[1])
+        elif a.startswith("--block="):
+            name, _, src = a[len("--block="):].partition("=")
+            if not name or not src:
+                raise SystemExit(f"{a}: --block=NAME=RUN_FOLDER or --block=NAME=like:DRAWS.json[:BLOCK]")
+            if src.startswith("like:"):
+                like, _, blk = src[5:].partition(":")
+                blocks.append({"name": name, "like": like, **({"block": blk} if blk else {})})
+            else:
+                blocks.append({"name": name, "run": src})
+        else:
+            raise SystemExit(f"{a}: not an option of draws")
+    if n is None or n < 1 or not blocks:
+        raise SystemExit("draws needs --n=N (at least 1) and at least one --block")
+    if os.path.exists(path):
+        raise SystemExit(f"{path} exists: a draws file is the record of what the run held, not to be written over")
+    D = Cut.make_draws(blocks, n, seed)
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    json.dump(D, open(path, "w"), indent=1)
+    print(f"[cut] {n} draws and the control, {len(blocks)} block(s): {', '.join(b['name'] for b in blocks)} -> {path}")
+
+
+def members_command(argv):
+    """``members OUT.json --run=RUN_FOLDER --n=N [--seed=S] [--burn=B]``: a members file (kind ``chain``) of *N* draws of a finished run, for ``Prediction``.
+
+    Draw *k* is the one :func:`pyantigen.engine.Sampling_cut.pick_state` takes (chain ``k mod C``, a uniformly random post-burn state of it, from ``default_rng([seed, k])``), so the
+    same seed over the same run is the same draws as a cut's. Member 0 is the run's optimum; a prediction with ``"optimum": "hook"`` replaces it with the project's own."""
+    from pyantigen.engine import Prediction_members as PM
+    if len(argv) < 1 or argv[0].startswith("--"):
+        raise SystemExit("usage: python -m pyantigen.engine.Sampling_run members OUT.json --run=RUN_FOLDER --n=N [--seed=S] [--burn=B]")
+    path, run, n, seed, burn = argv[0], None, None, SEED, None
+    for a in argv[1:]:
+        if a.startswith("--run="):
+            run = a.split("=", 1)[1]
+        elif a.startswith("--n="):
+            n = int(a.split("=", 1)[1])
+        elif a.startswith("--seed="):
+            seed = int(a.split("=", 1)[1])
+        elif a.startswith("--burn="):
+            burn = int(a.split("=", 1)[1])
+        else:
+            raise SystemExit(f"{a}: not an option of members")
+    if run is None or n is None or n < 1:
+        raise SystemExit("members needs --run=RUN_FOLDER and --n=N (at least 1)")
+    if os.path.exists(path):
+        raise SystemExit(f"{path} exists: a members file is the record of what was predicted, not to be written over")
+    I = Cut.load_init(run)
+    names, scales = I["names"], I["scales"]
+    burn = int(I["burn"]) if burn is None else burn
+    to_scale = ["log10" if sc == "log10" else "lin" for sc in scales]
+    members = [PM.member(0, {nm: Cut.natural(float(x), sc) for nm, x, sc in zip(names, I["x_hat"], scales)}, "optimum of the run")]
+    for k in range(n):
+        c, i, f, x = Cut.pick_state(run, k, seed, burn)
+        members.append(PM.member(1 + k, {nm: Cut.natural(float(v), sc) for nm, v, sc in zip(names, x, scales)}, f"chain {c} step {i}", chain=c, step=i, f=f))
+    data = PM.make("chain", names, to_scale, members, source={"path": os.path.abspath(run), "sha256": PM.file_sha256(os.path.join(run, "init.npz"))},
+                   selection={"rule": "uniformly random post-burn state, chain k mod C", "seed": seed, "n": n, "burn": burn})
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    PM.write(path, data)
+    print(f"[members] {n} draws of {run} (seed {seed}, burn {burn}) and its optimum -> {path}")
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "draws":
+        return draws_command(argv[1:])
+    if argv and argv[0] == "members":
+        return members_command(argv[1:])
     if len(argv) < 2 or argv[0] != "collect":
-        raise SystemExit("usage: python -m pyantigen.engine.Sampling_run collect DIR [--burn N] [--upto N]")
+        raise SystemExit("usage: python -m pyantigen.engine.Sampling_run collect DIR [--burn N] [--upto N]  |  draws OUT.json --n=N --block=NAME=RUN ...  |  members OUT.json --run=RUN --n=N")
     folder = argv[1]
     kw = {}
     for i, a in enumerate(argv[2:]):
@@ -302,6 +641,12 @@ def main(argv=None):
         elif a.startswith("--upto="):
             kw["upto"] = int(a.split("=", 1)[1])
     out = collect(folder, **kw)
+    if out.get("cut"):
+        print(f"[cut] {out['draws']} draws and the control, {out['steps_per_chain']} steps each, burn {out['burn']}, {out['draws_kept']} draws kept; acceptance after burn "
+              f"{out['acceptance_after_burn']:.3f}, {out['outside']} outside the bounds, {out['failed']} failed; worst within-chain split R-hat {out['rhat_max']:.4f} -> {folder}/summary.json")
+        r = out["refits"]
+        print(f"    refits: {r['done']} done, {r['verdicts']}, median drop in f by the refit {r['f_drop_median']:.3f}; cost of a draw over the control's refit: median {r['cost_median']:.3f}, max {r['cost_max']:.3f}; at a bound: {r['at_bound'] or 'none'}")
+        return
     print(f"[mcmc] {out['chains']} chains x {out['steps_per_chain']} steps, burn {out['burn']}, {out['draws_kept']} draws kept; acceptance after burn "
           f"{out['acceptance_after_burn']:.3f}, {out['outside']} outside the bounds, {out['failed']} failed; worst R-hat {out['rhat_max']:.4f} -> {folder}/summary.json")
     worst = sorted(((v["rhat"], k) for k, v in list(out["parameters"].items()) + list(out["targets"].items()) if math.isfinite(v["rhat"])), reverse=True)[:5]
