@@ -238,9 +238,11 @@ def test_the_band_stage_reduces_draws_by_percentile_unless_told_and_reports_an_o
 # ---------------------------------------------------------------------------------------------- graft
 def test_lines_are_grafted_under_their_new_keys_and_a_mismatch_is_refused(tmp_path):
     line = lambda c: {"t": T, "lo": c * T, "hi": c * T + 1, "opt": c * T}
-    target, source = {"M0.0": line(1)}, {"S10.0": line(2), "S10.1": line(3), "S1.0": line(9), "S10.f0": line(9)}
+    target, source = {"M0.0": line(1)}, {"S10.0": line(2), "S10.1": line(3), "S1.0": line(9), "S10.f0": line(4), "S10.a0": line(9)}
     out = PE.graft(target, source, {"S10.": "M6."})
-    assert sorted(out) == ["M0.0", "M6.0", "M6.1"] and np.array_equal(out["M6.1"]["hi"], source["S10.1"]["hi"]) and sorted(target) == ["M0.0"]
+    # a stacked area's upper boundary (f<k>) is grafted with the lines; an annotation (a<k>) has no band and a line of another axes is not touched
+    assert sorted(out) == ["M0.0", "M6.0", "M6.1", "M6.f0"] and np.array_equal(out["M6.1"]["hi"], source["S10.1"]["hi"]) and sorted(target) == ["M0.0"]
+    assert np.array_equal(out["M6.f0"]["hi"], source["S10.f0"]["hi"])
     with pytest.raises(ValueError, match="no lines"):
         PE.graft(target, source, {"S11.": "M6."})
     with pytest.raises(ValueError, match="already has"):

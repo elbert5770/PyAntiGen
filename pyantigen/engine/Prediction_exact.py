@@ -39,7 +39,7 @@ Interface
             return [{"name": "tracer_25h", "replicate": "Tracer_IV", "func": "peaknorm", "columns": ["[Tracer_Central]"], "times_h": [t_star],
                      "peak_rows": "data", "positive": True, "figure_key": "M5.2", "plot_t": 25.345}, ...]
 
-    ``func`` is "column" (the first column at the row), "ratio" (the first column over the second; with ``floor`` in the target, over no less than that value, for a figure that floors it too), "peaknorm" (the column at the first row over its maximum
+    ``func`` is "column" (the first column at the row), "ratio" (the first column over the second, the second floored at ``floor`` of the target, default 1e-10, in the table's units; ``"floor": None`` for no floor), "peaknorm" (the column at the first row over its maximum
     at the replicate's data times, ``peak_rows`` "data"), or a callable ``h(table, target) -> float`` of a ``SimTable`` whose row i is ``times_h[i]``. dg/dtable is taken by central differences in
     column space, so any smooth function of the columns works. A quantity of several replicates (a drug arm minus its vehicle) names ``replicates`` = {name: times_h} in place of
     ``replicate`` / ``times_h``, and its func is a callable ``h({name: table}, target)``. A column may be a reaction id (that reaction's rate), and a replicate may be an arm outside
@@ -331,13 +331,19 @@ def h_column(tbl, tg):
     return float(tbl[tg["columns"][0]][0])
 
 
+RATIO_FLOOR = 1e-10      # the default floor of a ratio's denominator, in the units of the table (the figure's np.maximum(den, 1e-10))
+
+
 def h_ratio(tbl, tg):
+    """The first column over the second, the second taken as no less than the target's ``floor`` (default :data:`RATIO_FLOOR`). A model in smaller units than the default
+    assumes sets its own floor, or ``"floor": None`` for none, and then a denominator of exactly 0 has no ratio and raises."""
     a, b = tg["columns"]
     den = float(tbl[b][0])
-    if tg.get("floor") is not None:
-        den = max(den, float(tg["floor"]))
+    floor = tg["floor"] if "floor" in tg else RATIO_FLOOR
+    if floor is not None:
+        den = max(den, float(floor))
     if den == 0:
-        raise RuntimeError(f"target {tg.get('name')}: {b} is 0 at t = {tg['times_h'][0]} h, so the ratio {a} / {b} has no value there; give the target a 'floor' if the figure uses one")
+        raise RuntimeError(f"target {tg.get('name')}: {b} is 0 at t = {tg['times_h'][0]} h and the target has no floor, so the ratio {a} / {b} has no value there")
     return float(tbl[a][0]) / den
 
 
@@ -499,7 +505,7 @@ class PPLEvaluator:
         f, r, J = out
         p_lin = np.asarray(_to_linear(x, self.scales), float)
         gs = {}
-        names = names or list(self.targets)
+        names = list(self.targets) if names is None else list(names)       # None: every target; []: none (a fit needs the objective, not the targets)
         if not self._run_side(p_lin, sorted({rep for n, rep in self.from_side if n in names})):
             return None
         for name in names:
@@ -676,9 +682,11 @@ def project_simulations(problem):
 
 def make_evaluator(opt, provider, scales, targets, log=None):
     """The :class:`PPLEvaluator` of *targets*, with the side simulations they need (their columns taken over all the project's targets, see :func:`side_columns`)."""
-    columns = side_columns(provider, project_targets(opt.get("problem")))
     wanted = side_columns(provider, targets)
-    side = side_simulations(provider, {rep: columns[rep] for rep in wanted}, project_simulations(opt.get("problem")), log=log) if wanted else {}
+    side = {}
+    if wanted:                      # the project's targets are read only when one of *targets* needs a side simulation: a run without targets needs no hook
+        columns = side_columns(provider, project_targets(opt.get("problem")))
+        side = side_simulations(provider, {rep: columns[rep] for rep in wanted}, project_simulations(opt.get("problem")), log=log)
     return PPLEvaluator(provider, scales, targets, side=side)
 
 

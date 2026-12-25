@@ -300,3 +300,93 @@ def test_collect_pools_the_draws_and_diagnoses_each_chain_alone(tmp_path, monkey
     assert out["control"] == [3] and out["draws_kept"] == 3 * (out["steps_per_chain"] - out["burn"])            # the control is a check, not a draw: it is not in the pool
     assert out["refits"]["cost_max"] >= out["refits"]["cost_median"] >= -1e-6
     assert os.path.exists(tmp_path / "cut" / "parameters.csv")
+
+
+# ---------------------------------------------------------------------------------------------- findings of the review of this branch
+def plain_opt(tmp_path, **extra):
+    return {"stage": "init", "problem": "joint", "run": "cont", "dir": str(tmp_path / "cont"), "chains": 3, "burn": 100, "targets": False, **extra}
+
+
+def run_init(tmp_path, monkeypatch, src, **extra):
+    model(monkeypatch)
+    SR.stage_init(plain_opt(tmp_path, **{"from": src, **extra}), None, NAMES, LB, UB, SCALES, np.array([0.2, 0.5, 0.2]), "store", {}, lambda *a: None)
+    return dict(np.load(tmp_path / "cont" / "init.npz", allow_pickle=False))
+
+
+def test_a_continuation_takes_the_seed_it_is_given_else_the_sources_plus_one(tmp_path, monkeypatch):
+    src = upstream(str(tmp_path / "src"), names=NAMES, scales=SCALES, seed=5)
+    assert int(run_init(tmp_path, monkeypatch, src)["seed"]) == 6                           # none given: another seed than the source's
+    (tmp_path / "cont" / "init.npz").unlink()
+    given = run_init(tmp_path, monkeypatch, src, seed=77, chains=5)
+    assert int(given["seed"]) == 77                                                         # the one given is used, not overwritten: it is the seed of every chain's random numbers
+    (tmp_path / "cont" / "init.npz").unlink()
+    other = run_init(tmp_path, monkeypatch, src, seed=78, chains=5)
+    assert int(other["seed"]) == 78 and not np.array_equal(given["x0"][3:], other["x0"][3:])     # two continuations of one source with two seeds: other chains, other extra starts
+    (tmp_path / "cont" / "init.npz").unlink()
+    with pytest.raises(RuntimeError, match="would replay"):
+        run_init(tmp_path, monkeypatch, src, seed=5)
+
+
+def test_the_source_of_a_continuation_is_not_looked_for_in_the_new_runs_folder(tmp_path, monkeypatch):
+    model(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    upstream(str(tmp_path / "results" / "sampling" / "joint" / "old"), names=NAMES, scales=SCALES)
+    new = str(tmp_path / "elsewhere" / "new")
+    assert SR.source_run({"problem": "joint", "dir": new}, "old").endswith(os.path.join("sampling", "joint", "old"))      # --sample-dir names the new run, not the source
+    assert not os.path.exists(new)                                                                                         # and looking for a source creates nothing
+    with pytest.raises(RuntimeError, match="no finished run"):
+        SR.source_run({"problem": "joint", "dir": new}, "missing")
+    assert not os.path.exists(tmp_path / "results" / "sampling" / "joint" / "missing")
+    SR.stage_init(plain_opt(tmp_path, dir=new, **{"from": "old"}), None, NAMES, LB, UB, SCALES, np.array([0.2, 0.5, 0.2]), "store", {}, lambda *a: None)    # the whole init, with both given
+    assert os.path.exists(os.path.join(new, "init.npz"))
+
+
+def test_a_chain_without_sensitivities_returns_the_width_the_caller_asked_for():
+    class Runner:
+        def run_outputs(self, *a, wrt=None, **k):
+            return np.ones((2, 3)), np.ones((2, 3, len(wrt) if wrt is not None else 5))
+    sim = types.SimpleNamespace(runner=Runner(), free=list("abcde"))
+    mode = SR.sensitivity_switch([sim])
+    assert sim.runner.run_outputs(0, 0, 0, wrt=["a", "c"])[1].shape == (2, 3, 2)           # a pruned simulation asks for fewer parameters than it has free
+    assert sim.runner.run_outputs(0, 0, 0, wrt=[])[1].shape == (2, 3, 0)
+    assert sim.runner.run_outputs(0, 0, 0)[1].shape == (2, 3, 5)                             # none named: all of them
+    assert not sim.runner.run_outputs(0, 0, 0, wrt=["a", "c"])[1].any() and mode["sens"] is False
+
+
+def cut_run(tmp_path, monkeypatch, chains=4):
+    d = init(tmp_path, monkeypatch)
+    I = dict(np.load(tmp_path / "cut" / "init.npz", allow_pickle=False))
+    for task in range(chains):
+        SR.stage_sample_cut(opt(tmp_path, "sample", d, chain=task), None, NAMES, LB, UB, SCALES, np.array([0.2, 0.5, 0.2]), "store", {}, lambda *a: None, I)
+    return str(tmp_path / "cut")
+
+
+def test_upto_applies_to_the_diagnostics_of_a_cut_as_well_as_its_intervals(tmp_path, monkeypatch):
+    folder = cut_run(tmp_path, monkeypatch)
+    full, short = SR.collect(folder), SR.collect(folder, upto=250)
+    files = [os.path.join(folder, f"chain_{t}.jsonl") for t in range(3)]
+    X, _G, _n = S.draws(files, burn=100, upto=250)
+    expected = min(S.ess_bulk(X[c:c + 1, :, 0]) for c in range(X.shape[0]))
+    assert short["parameters"]["a"]["ess_bulk_min"] == pytest.approx(expected)               # the diagnostics are of the 150 draws kept, not of all 500
+    assert short["parameters"]["a"]["ess_bulk_min"] != full["parameters"]["a"]["ess_bulk_min"]
+    assert short["draws_kept"] == 3 * 150 and full["draws_kept"] == 3 * 500
+
+
+def test_collect_reads_its_options_in_either_form_and_refuses_the_rest():
+    assert SR.collect_options(["--burn", "2000"]) == {"burn": 2000} == SR.collect_options(["--burn=2000"])
+    assert SR.collect_options(["--burn", "5", "--upto=90"]) == {"burn": 5, "upto": 90}
+    assert SR.collect_options([]) == {}
+    for bad in (["--bunr", "5"], ["--burn"], ["--burn", "x"], ["2000"], ["--burn", "--upto", "3"]):
+        with pytest.raises(SystemExit):
+            SR.collect_options(bad)
+
+
+def test_a_refit_that_could_not_be_evaluated_is_counted_and_does_not_stop_collect(tmp_path, monkeypatch):
+    folder = cut_run(tmp_path, monkeypatch)
+    rp = os.path.join(folder, "refit_0.json")
+    rec = json.load(open(rp))
+    json.dump({**rec, "f": None, "f_start": None}, open(rp, "w"))
+    out = SR.collect(folder)
+    assert out["refits"]["without_f"] == 1 and out["refits"]["done"] == 4
+    assert np.isfinite(out["refits"]["f_drop_median"]) and np.isfinite(out["refits"]["cost_median"])      # the others still give their figures
+    assert SR._num(None) == "None" and SR._num(1.5) == "1.500000"

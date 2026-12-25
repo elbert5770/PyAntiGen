@@ -97,6 +97,25 @@ def out_dir(opt):
     return d
 
 
+def source_run(opt, source):
+    """The folder of the finished run *source* that a continuation or a cut takes its proposal from: *source* itself, relative to the repository, or a run of this problem under
+    ``results/sampling``. Never ``--sample-dir`` (that is where the new run goes), and nothing is created."""
+    root = repo_root()
+    for c in (source, os.path.join(root, source), os.path.join(root, "results", "sampling", opt.get("problem") or "", source)):
+        if os.path.isfile(os.path.join(c, "init.npz")):
+            return c
+    raise RuntimeError(f"--sample-from {source}: no finished run with an init.npz there, or under the repository's results/sampling")
+
+
+def continuation_seed(opt, source_seed):
+    """The seed of a run that continues another: the one given, else the source's plus 1. The source's own seed is refused: the chains would replay the random numbers that
+    produced the states they start from."""
+    seed = int(source_seed) + 1 if opt.get("seed") is None else int(opt["seed"])
+    if seed == int(source_seed):
+        raise RuntimeError(f"--sample-seed {seed} is the seed of the run it continues: the chains would replay its random numbers")
+    return seed
+
+
 def chain_files(folder, chains=None):
     """``chain_0.jsonl`` ... in order; *chains* fixes how many are expected (a missing one is an error, not a shorter run)."""
     if chains is None:
@@ -162,9 +181,10 @@ def sensitivity_switch(sims):
                 for j, p in enumerate(k["wrt"]):
                     out[:, :, wrt.index(p)] = D[:, :, j]
                 return Y, out
+            n = _n if k.get("wrt") is None else len(k["wrt"])            # the width the caller asked for (a pruned simulation asks for fewer than all its free parameters)
             k["wrt"] = []
             Y, _S = _orig(*a, **k)
-            return Y, np.zeros((Y.shape[0], Y.shape[1], _n))
+            return Y, np.zeros((Y.shape[0], Y.shape[1], n))
         sim.runner.run_outputs = run_outputs
     return mode
 
@@ -210,7 +230,7 @@ def stage_init(opt, provider, names, lb, ub, scales, xb, store_dir, meta, log):
     f0 = float(res[0])
     source = opt.get("from")
     if source:
-        src = out_dir({**opt, "run": source})
+        src = source_run(opt, source)
         I = dict(np.load(os.path.join(src, "init.npz"), allow_pickle=False))
         if list(I["names"]) != [str(n) for n in names]:
             raise RuntimeError(f"{src} was sampled for other parameters")
@@ -219,9 +239,10 @@ def stage_init(opt, provider, names, lb, ub, scales, xb, store_dir, meta, log):
         pool = X.reshape(-1, X.shape[2])
         L = S.pooled_proposal(pool)
         last = np.array([S.states(S.read_chain(p))[-1]["x"] for p in files], float)
-        x0 = S.starts_from_draws(last, pool, chains, int(I["seed"]) + 1)
+        seed = continuation_seed(opt, I["seed"])
+        x0 = S.starts_from_draws(last, pool, chains, seed)
         more = f", and {len(x0) - len(last)} more at draws of it" if len(x0) > len(last) else ""
-        seed, note = int(I["seed"]) + 1, f"covariance of {X.shape[0] * X.shape[1]} draws of {source} (steps {int(I['burn'])}-{n}), starts at its chains' last states{more}"
+        note = f"covariance of {X.shape[0] * X.shape[1]} draws of {source} (steps {int(I['burn'])}-{n}), starts at its chains' last states{more}"
         was = [str(m) for m in I["measures"]] if "measures" in I else ["log"] * len(names)
         if was != measures:
             log(f"[mcmc] {source} was sampled under another prior ({', '.join(f'{n}: {a}->{b}' for n, a, b in zip(names, was, measures) if a != b)}): its draws still give the "
@@ -314,11 +335,7 @@ def stage_init_cut(opt, provider, names, lb, ub, scales, xb, store_dir, meta, lo
     xo = base[own]
     source = opt.get("from")
     if source:
-        root = repo_root()
-        src = next((c for c in (source, os.path.join(root, source), os.path.join(root, "results", "sampling", opt.get("problem") or "", source))
-                    if os.path.isfile(os.path.join(c, "init.npz"))), None)
-        if src is None:
-            raise RuntimeError(f"--sample-from {source}: no finished run with an init.npz there, or under the repository's results/sampling")
+        src = source_run(opt, source)
         I = Cut.load_init(src)
         if I["names"] != own_names:
             raise RuntimeError(f"{src} sampled {', '.join(I['names'])}; the cut samples {', '.join(own_names)}")
@@ -401,7 +418,7 @@ def stage_sample_cut(opt, provider, names, lb, ub, scales, xb, store_dir, meta, 
 
     lbo, ubo = np.asarray(I["lb"], float), np.asarray(I["ub"], float)
     rec = refit_draw(full, ev, mode, base, own, lbo, ubo, task, folder, log)
-    log(f"[cut] draw {task}{' (the control)' if D['draws'][task].get('control') else ''}: refit f {rec['f']:.6f} from {rec['f_start']:.6f}, {rec['verdict']}, {rec['evals']} evaluations"
+    log(f"[cut] draw {task}{' (the control)' if D['draws'][task].get('control') else ''}: refit f {_num(rec['f'])} from {_num(rec['f_start'])}, {rec['verdict']}, {rec['evals']} evaluations"
         + (f", at a bound: {', '.join(names[i] for i in rec['at_bound'])}" if rec["at_bound"] else ""))
     x_opt = np.asarray(rec["x"], float)
 
@@ -517,7 +534,7 @@ def collect_cut(folder, I, names, files, burn, upto=None):
     out["acceptance_after_burn"] = (sum(r["accepted"] for c in after for r in c) / kept) if kept else math.nan
     out["outside"] = sum(r["outcome"] == "outside" for c in after for r in c)
     out["failed"] = sum(r["outcome"] == "failed" for c in after for r in c)
-    diag = Cut.per_draw_diagnostics(pooled, names, burn)
+    diag = Cut.per_draw_diagnostics(pooled, names, burn, upto)
     for nm, d in diag.items():
         out["parameters"][nm].update(d)
     out["rhat_max"] = max((d["rhat_worst"] for d in diag.values() if math.isfinite(d["rhat_worst"])), default=math.nan)
@@ -539,9 +556,12 @@ def collect_cut(folder, I, names, files, burn, upto=None):
     for r in refits:
         verdicts[r["verdict"]] = verdicts.get(r["verdict"], 0) + 1
     # a draw's cost is how much worse its refit ends than the control's (the upstream optimum)
-    cost = ([r["f"] - refits[ctl[0]]["f"] for t, r in enumerate(refits) if t not in ctl]) if len(refits) == len(files) and len(ctl) == 1 else []
-    out["refits"] = {"done": len(refits), "verdicts": verdicts, "at_bound": bound,
-                     "f_drop_median": float(np.median([r["f_start"] - r["f"] for r in refits])) if refits else math.nan,
+    # a refit whose objective could not be evaluated (at its start or its end) has no f: it is counted and left out of the figures that need one
+    has = lambda r: r.get("f") is not None
+    drops = [r["f_start"] - r["f"] for r in refits if has(r) and r.get("f_start") is not None]
+    cost = ([r["f"] - refits[ctl[0]]["f"] for t, r in enumerate(refits) if t not in ctl and has(r)]) if len(refits) == len(files) and len(ctl) == 1 and has(refits[ctl[0]]) else []
+    out["refits"] = {"done": len(refits), "verdicts": verdicts, "at_bound": bound, "without_f": sum(not has(r) for r in refits),
+                     "f_drop_median": float(np.median(drops)) if drops else math.nan,
                      "cost_median": float(np.median(cost)) if cost else math.nan,
                      "cost_max": float(np.max(cost)) if cost else math.nan}
     json.dump(out, open(os.path.join(folder, "summary.json"), "w"), indent=1)
@@ -625,6 +645,27 @@ def members_command(argv):
     print(f"[members] {n} draws of {run} (seed {seed}, burn {burn}) and its optimum -> {path}")
 
 
+def _num(v, fmt=".6f"):
+    """A number for a log line, or ``None`` as the word (a refit whose objective could not be evaluated has no f)."""
+    return "None" if v is None else format(float(v), fmt)
+
+
+def collect_options(args, allowed=("burn", "upto")):
+    """``{"burn": N, "upto": N}`` from ``--burn N`` or ``--burn=N`` (and the same for ``--upto``); anything else is an error, not ignored."""
+    out, it = {}, iter(args)
+    for a in it:
+        name, eq, val = a.partition("=")
+        if not name.startswith("--") or name[2:] not in allowed:
+            raise SystemExit(f"{a}: not an option of collect (--burn N, --upto N)")
+        if not eq:
+            val = next(it, None)
+        try:
+            out[name[2:]] = int(val)
+        except (TypeError, ValueError):
+            raise SystemExit(f"{name} needs a whole number, not {val!r}")
+    return out
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "draws":
@@ -634,12 +675,7 @@ def main(argv=None):
     if len(argv) < 2 or argv[0] != "collect":
         raise SystemExit("usage: python -m pyantigen.engine.Sampling_run collect DIR [--burn N] [--upto N]  |  draws OUT.json --n=N --block=NAME=RUN ...  |  members OUT.json --run=RUN --n=N")
     folder = argv[1]
-    kw = {}
-    for i, a in enumerate(argv[2:]):
-        if a.startswith("--burn="):
-            kw["burn"] = int(a.split("=", 1)[1])
-        elif a.startswith("--upto="):
-            kw["upto"] = int(a.split("=", 1)[1])
+    kw = collect_options(argv[2:])
     out = collect(folder, **kw)
     if out.get("cut"):
         print(f"[cut] {out['draws']} draws and the control, {out['steps_per_chain']} steps each, burn {out['burn']}, {out['draws_kept']} draws kept; acceptance after burn "

@@ -12,8 +12,10 @@ Model_run.py --optimize PROBLEM --backend amici --diagnostics PROFILE_ONLY --sam
 sbatch --array=0-15 ... --sample sample --sample-steps 18000
 
 # R-hat, ESS and the 95 % intervals; reads the chain files alone, so it needs no model
-python -m pyantigen.engine.Sampling_run collect results/sampling/PROBLEM/mcmc
+python -m pyantigen.engine.Sampling_run collect results/sampling/PROBLEM/mcmc [--burn N] [--upto N]
 ```
+
+`--burn N` and `--burn=N` are the same; `--upto N` keeps the first N steps of every chain, for the intervals and for the diagnostics alike. Any other argument is an error.
 
 ## What a run is
 
@@ -25,9 +27,9 @@ if `f` at the optimum differs from the recorded one by more than 1e-3 nats.
 |---|---|---|
 | `--sample-chains` | init | how many chains the run has (default 16). R-hat compares them with each other, so at least 2 |
 | `--sample-burn` | init | the adapting steps, discarded by every diagnostic (default 500) |
-| `--sample-seed` | init | the run's seed (default 20261220) |
+| `--sample-seed` | init | the run's seed (default 20261220; with `--sample-from`, the source's seed plus 1; the source's own seed is refused) |
 | `--sample-spread` | init | how many proposal standard deviations wide the starts are (default 2): chains that all start at the optimum would agree before they had explored anything |
-| `--sample-from RUN` | init | take the proposal from that finished run's draws and start at its chains' last states, with another seed |
+| `--sample-from RUN` | init | take the proposal from that finished run's draws and start at its chains' last states, with another seed. RUN is a folder, or a run of this problem under `results/sampling`; `--sample-dir` is where the new run goes, not where RUN is looked for |
 | `--sample-steps` | sample | the length asked for; run it again with a larger one to extend |
 | `--sample-chain` | sample | which chain, when there is no array task |
 | `--sample-no-targets` | sample | do not evaluate the project's exact-PPL targets along the chain |

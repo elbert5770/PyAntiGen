@@ -260,7 +260,7 @@ def exact_targets(problem):
              "peak_rows": "data", "positive": True, "figure_key": "M5.2", "plot_t": 25.345}]
 ```
 
-`func` is `"column"` (the first column at the row), `"ratio"` (the first over the second; with `"floor": 1e-10` in the target, the second is taken as no less than that, for a figure that does so), `"peaknorm"` (the column at the first row over its maximum at the replicate's data
+`func` is `"column"` (the first column at the row), `"ratio"` (the first over the second, the second taken as no less than the target's `"floor"`, 1e-10 when it has none, in the units of the table; a model in smaller units sets its own floor, or `"floor": None` for none, and then a denominator of exactly 0 is an error), `"peaknorm"` (the column at the first row over its maximum at the replicate's data
 times, `"peak_rows": "data"`), or a callable `h(table, target) -> float` of a `SimTable` whose row i is `times_h[i]`. dg/dtable is taken by central differences in column space and contracted with the AMICI
 sensitivities, so any smooth function of the columns works. `positive` makes u = log g the constrained quantity. `figure_key` and `plot_t` name the ensemble line (a key of the member files) and its time, in the
 figure's own units: the member's g is read there.

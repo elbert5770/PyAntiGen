@@ -336,14 +336,16 @@ def test_peaknorm_value_and_gradient():
     assert dg[0] == pytest.approx((1.0 * 0.9 - 0.4 * 3.0) / 0.81, rel=1e-6)
 
 
-def test_a_ratio_is_floored_only_when_the_target_says_so():
+def test_a_ratio_is_floored_at_1e_minus_10_unless_the_target_says_otherwise():
     cols = ["time", "[A]", "[B]"]
     tg = {"name": "r", "columns": ["[A]", "[B]"], "times_h": [0.5], "func": "ratio"}
-    small = SimTable(cols, np.array([[0.5, 4e-13, 2e-12]]))                     # a model in small units: its ratio is 0.2, whatever another model's figure floors at
-    assert PP.h_ratio(small, tg) == pytest.approx(0.2)
-    assert PP.h_ratio(small, {**tg, "floor": 1e-10}) == pytest.approx(4e-3)
-    with pytest.raises(RuntimeError, match="target r.*floor"):
-        PP.h_ratio(SimTable(cols, np.array([[0.5, 1.0, 0.0]])), tg)
+    small = SimTable(cols, np.array([[0.5, 4e-13, 2e-12]]))                     # a model in small units: the default floor of 1e-10 is above its denominator
+    assert PP.RATIO_FLOOR == 1e-10 and PP.h_ratio(small, tg) == pytest.approx(4e-3)       # as on main: np.maximum(den, 1e-10)
+    assert PP.h_ratio(small, {**tg, "floor": None}) == pytest.approx(0.2)       # no floor: the ratio of the table
+    assert PP.h_ratio(small, {**tg, "floor": 1e-13}) == pytest.approx(0.2)
+    assert PP.h_ratio(SimTable(cols, np.array([[0.5, 1.0, 0.0]])), tg) == pytest.approx(1e10)     # a zero denominator is floored, not an error
+    with pytest.raises(RuntimeError, match="target r.*no floor"):
+        PP.h_ratio(SimTable(cols, np.array([[0.5, 1.0, 0.0]])), {**tg, "floor": None})
 
 
 def test_peaknorm_overshoot_between_samples():
@@ -465,5 +467,21 @@ def test_side_simulation_gives_the_columns_the_objective_lacks():
         gs = ev.full(np.zeros(1), ["rate"])[3]
         assert gs["rate"][0] == pytest.approx(2.0)                            # the first column of the target, J2, is the side table's second
         assert side["fitted"].calls == 1 and side["twin"].calls == 0
+        assert ev.full(np.zeros(1), [])[3] == {} and side["fitted"].calls == 1 and side["twin"].calls == 0       # [] is no target (a fit needs the objective only), not all of them
+        assert set(ev.full(np.zeros(1))[3]) == {"rate", "other"} and side["fitted"].calls == 2 and side["twin"].calls == 1      # None is every target, and runs their side simulations
         side["twin"].fail = True
         assert ev.full(np.zeros(1), ["other"]) is None
+
+
+def test_an_evaluator_without_targets_needs_no_project_hook(monkeypatch):
+    """A sampler run with no targets (--sample-no-targets) must work in a project that defines no exact_targets: the hook is read only when a target needs a side simulation."""
+    from unittest import mock
+    from pyantigen.engine import Prediction as P
+    monkeypatch.setattr(P, "project_hooks", lambda: None)
+    class Provider:
+        sims, groups, replicates, models = {}, {}, {}, {}
+    with mock.patch("pyantigen.engine.Profile_lm.amici_evaluate", return_value=lambda x: (0.0, np.zeros(1), np.zeros((1, 1)))):
+        ev = PP.make_evaluator({"problem": "p"}, Provider(), ["lin"], [])
+    assert ev.targets == {} and getattr(ev, "side", {}) == {}
+    with pytest.raises(RuntimeError, match="exact_targets"):
+        PP.project_targets("p")                                                  # asking for the project's targets without the hook is still an error

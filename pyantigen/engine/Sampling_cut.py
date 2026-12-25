@@ -143,10 +143,10 @@ def own_sensitivities(sims, names, scales, x, own):
 # What a cut run looks like from the chains
 # ----------------------------------------------------------------------------------------------------------------------------------------------
 
-def per_draw_diagnostics(files, names, burn):
+def per_draw_diagnostics(files, names, burn, upto=None):
     """What a cut run's chains can say about themselves. Each chain samples a different conditional posterior, so R-hat *across* chains compares different things and is not a
     diagnostic; within a chain, the split R-hat (the two halves) and the bulk ESS are. Returns ``{name: {"rhat_worst", "ess_bulk_min", "ess_bulk_median"}}`` over the draws."""
-    X, _G, _n = S.draws(files, burn=burn)
+    X, _G, _n = S.draws(files, burn=burn, upto=upto)
     out = {}
     for j, nm in enumerate(names):
         r = np.array([S.rhat(X[c:c + 1, :, j]) for c in range(X.shape[0])], float)

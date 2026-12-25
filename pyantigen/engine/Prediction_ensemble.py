@@ -233,10 +233,11 @@ def graft(target, source, prefixes, rtol=1e-6, member0=None):
     the line, an optimum curve that differs from it by more than *rtol* of its range."""
     out = dict(target)
     for src, dst in prefixes.items():
-        lines = {k[len(src):]: k for k in source if k.startswith(src) and k[len(src):].isdigit()}
+        # a line is ``<k>`` and a stacked area's upper boundary ``f<k>``; an annotation (``a<k>``) has no band
+        lines = {k[len(src):]: k for k in source if k.startswith(src) and re.fullmatch(r"f?\d+", k[len(src):])}
         if not lines:
             raise ValueError(f"graft: the source band has no lines {src}<k>")
-        for k, key in sorted(lines.items(), key=lambda kv: int(kv[0])):
+        for k, key in sorted(lines.items(), key=lambda kv: (kv[0].startswith("f"), int(kv[0].lstrip("f")))):
             if dst + k in out:
                 raise ValueError(f"graft: the target band already has the line {dst + k}")
             out[dst + k] = {n: np.array(v) if isinstance(v, np.ndarray) else v for n, v in source[key].items()}
