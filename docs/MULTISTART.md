@@ -70,7 +70,7 @@ the loss and does not search for a minimum.
 
 With `method="LM"` and `--backend amici` each start is one array task (`PYANTIGEN_MULTISTART=<i>`), followed by a
 `collect` (`PYANTIGEN_MULTISTART=collect`) that writes `best.json`, `multistart_report.json` and `waterfall.png`
-(`python -m pyantigen.engine.Multistart_plot DIR` redraws it). Start 0 is the spec's x0.
+(`python -m pyantigen.engine.Multistart_plot DIR` redraws it). Start 0 is the spec's x0. The stages and the variables that select them are in `docs/STAGES.md`.
 
 **The starts share one set of noise floors.** With `PYANTIGEN_SIGMA_FLOOR=fixed` the floors are the sigmas, and each is
 calibrated against the model's shape at the first point a process evaluates. Tasks are separate processes, so without sharing,
