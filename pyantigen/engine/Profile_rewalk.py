@@ -169,6 +169,34 @@ def rewalk(pr, k, direction, st=None, store=None, deadline=None, log=None, walk_
         last, beyond, why = found
         existing = [q.x_fixed for q in beyond]
         plan = [q for q in _best(store, direction) if direction * q.x_fixed <= direction * last.x_fixed]
+        # If an interior point between the optimum and *last* lies above *st.level*, *last* sits on a lower branch
+        # that dipped back under the threshold. Sweep that lower branch inward past the bump first so curve()
+        # supersedes any stale upper-branch points before the outward walk refines the outer crossing.
+        interior = [q for q in plan if direction * q.x_fixed < direction * last.x_fixed]
+        bumps = [q for q in interior if q.dnll > st.level]
+        if bumps:
+            first_bump = bumps[0]
+            before_bump = [q for q in interior if direction * q.x_fixed < direction * first_bump.x_fixed]
+            stop_x = before_bump[-1].x_fixed if before_bump else bk
+            in_existing = [q.x_fixed for q in reversed(interior) if direction * q.x_fixed >= direction * stop_x - 1e-12]
+            in_cur = last
+            say(f"rewalk inward: {len(bumps)} interior point(s) over {st.level:g} before x = {last.x_fixed:.5g} (dnll {last.dnll:.4f}); "
+                f"sweeping lower branch back to x = {stop_x:.5g} in steps up to {HMAX:g}")
+            in_n = 0
+            while in_n < MAXPTS and direction * (in_cur.x_fixed - stop_x) > 1e-9:
+                nxt_in = next((x for x in in_existing if direction * (in_cur.x_fixed - x) > 1e-9), stop_x)
+                gap = direction * (in_cur.x_fixed - nxt_in)
+                val = nxt_in if gap <= 1.5 * HMAX else (in_cur.x_fixed - direction * HMAX)
+                rec = solve(val, in_cur, f"{TAG}in:{val:.9g}")
+                in_n += 1
+                if not rec.usable:
+                    break
+                cur_pt = lowest_at(val, rec)
+                say(f"rewalk inward x = {val:.5g}: dnll {rec.dnll:.4f} ({rec.verdict}); lowest here {cur_pt.dnll:.4f}")
+                in_cur = rec
+                if direction * (val - first_bump.x_fixed) <= 1e-9 and cur_pt.dnll < rec.dnll - 1e-4:
+                    break
+            plan = [q for q in _best(store, direction) if direction * q.x_fixed <= direction * last.x_fixed]
         say(f"rewalk: {why}; walking on from x = {last.x_fixed:.5g} (dnll {last.dnll:.4f}), the next point on is x = {existing[0]:.5g} "
             f"(dnll {beyond[0].dnll:.4f}); steps up to {HMAX:g}")
         reason, n = None, 0
