@@ -6452,6 +6452,15 @@ def _run_amici_profile_stage(res_x, param_names, bounds, scales, optimizer_kwarg
         kw.setdefault("analytic_gradient", True)
         provider = build_gradient(kw, models=models, replicates=replicates, groups=groups, param_names=param_names,
                                   scales=scales, x0_lin=x0_lin, bounds_lin=bounds_lin, model_text=model_text, paths=paths)
+    if os.environ.get("PYANTIGEN_SAMPLE_ACTIVE"):
+        # --sample: MCMC on the posterior (Sampling_run) takes the place of the walk, on the profile's anchor and frozen floors
+        if provider is None:
+            raise RuntimeError("--sample evaluates the model: it cannot run with the profile mode 'collect'")
+        from pyantigen.engine import Sampling_run as SR
+        SR.run_in_profile_stage(provider, param_names, bounds, scales, res_x, store_dir, fit_method=fit_method, log=lambda m: print(m, flush=True))
+        print("\n[mcmc] stage finished; no profile side is walked under --sample.", flush=True)
+        import sys as _sys
+        _sys.exit(0)
     if os.environ.get("PYANTIGEN_PREDICT_EXACT_ACTIVE"):
         # --predict exact: the exact prediction profile likelihood (Prediction_exact) takes the place of the walk, on the profile's anchor and frozen floors
         if provider is None:

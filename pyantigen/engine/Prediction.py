@@ -65,6 +65,19 @@ def add_arguments(parser):
                         help="Prediction bands from a stored profile (default none). 'ensemble': the profile ensemble, see --predict-stage. "
                              "'exact': the exact prediction profile likelihood of the targets the project declares, with --optimize --backend amici --diagnostics PROFILE_ONLY, "
                              "see --predict-stage audit|solve and docs/PREDICTION.md.")
+    s = parser.add_argument_group("--sample (MCMC on the posterior of the fit, pyantigen.engine.Sampling)")
+    s.add_argument("--sample", choices=["init", "sample"], help="run the sampler in place of the profile walk, with --optimize PROBLEM --backend amici --diagnostics PROFILE_ONLY: "
+                   "'init' writes the proposal and the starts, 'sample' runs one chain (the array task's index, or --sample-chain)")
+    s.add_argument("--sample-run", default="mcmc", help="the run's folder under results/sampling/PROBLEM (default mcmc)")
+    s.add_argument("--sample-dir", default="", help="the run's folder, given whole (overrides --sample-run)")
+    s.add_argument("--sample-from", default="", help="init: take the proposal from this finished run's draws and start at its chains' last states, with another seed")
+    s.add_argument("--sample-chains", type=int, default=16, help="init: how many chains the run has (default 16)")
+    s.add_argument("--sample-steps", type=int, default=2000, help="sample: the length asked for; run it again with a larger one to extend (default 2000)")
+    s.add_argument("--sample-burn", type=int, default=None, help="init: the adapting steps, discarded by the diagnostics (default 500)")
+    s.add_argument("--sample-seed", type=int, default=None, help="init: the seed of the run (default 20261220)")
+    s.add_argument("--sample-spread", type=float, default=2.0, help="init: how many proposal standard deviations wide the starts are (default 2)")
+    s.add_argument("--sample-chain", type=int, default=None, help="sample: which chain, when there is no array task")
+    s.add_argument("--sample-no-targets", action="store_true", help="sample: do not evaluate the project's exact targets along the chain (parameters only)")
     g = parser.add_argument_group("--predict ensemble")
     g.add_argument("--predict-stage", choices=STAGES + EXACT_STAGES, help="which stage (required with --predict ensemble or exact)")
     g.add_argument("--predict-store", help="members, fdmembers: the profile store folder (holds meta.json)")
@@ -96,7 +109,9 @@ def add_arguments(parser):
 
 
 def check_arguments(args, parser, simulate_keys=None):
-    """Argument errors for ``--predict ensemble`` as ``parser.error`` messages (the caller passes its parser)."""
+    """Argument errors for ``--predict ensemble``, ``--predict exact`` and ``--sample`` as ``parser.error`` messages (the caller passes its parser)."""
+    if getattr(args, "sample", None):
+        return _check_sample(args, parser)
     if args.predict == "exact":
         return _check_exact(args, parser)
     if args.predict != "ensemble":
@@ -119,6 +134,30 @@ def check_arguments(args, parser, simulate_keys=None):
         parser.error("--predict ensemble does not run with --optimize")
     if getattr(args, "backend", None) == "amici":
         parser.error("--predict ensemble simulates on RoadRunner, the solver the figures are drawn with; --backend amici does not apply")
+
+
+def _check_sample(args, parser):
+    """Argument errors for ``--sample``, and the options the AMICI profile stage reads (``Sampling_run``) put in the environment: like ``--predict exact`` it is a profile stage
+    that runs something else in place of the walk, so it needs the profile command's own flags and the profile's fixed sigma floors."""
+    import pyantigen.engine.Sampling_run as SR
+    if args.sample not in SR.STAGES:
+        parser.error("--sample takes " + "|".join(SR.STAGES) + " (the diagnostics are python -m pyantigen.engine.Sampling_run collect DIR)")
+    if not args.optimize or getattr(args, "backend", None) != "amici":
+        parser.error("--sample runs inside the AMICI profile stage: give --optimize PROBLEM --backend amici --diagnostics PROFILE_ONLY")
+    if "PROFILE" not in (getattr(args, "diagnostics", "") or "").upper():
+        parser.error("--sample needs a profile diagnostics preset (--diagnostics PROFILE_ONLY)")
+    if args.predict != "none":
+        parser.error("--sample does not run with --predict")
+    if args.sample_steps < 1 or args.sample_chains < 2:
+        parser.error("--sample-steps must be at least 1 and --sample-chains at least 2 (R-hat compares chains with each other)")
+    os.environ[SR.ENV_OPTIONS] = json.dumps({
+        "stage": args.sample, "problem": args.optimize, "run": args.sample_run, "from": args.sample_from or None, "dir": os.path.abspath(args.sample_dir) if args.sample_dir else None,
+        "chains": args.sample_chains, "steps": args.sample_steps, "burn": args.sample_burn, "seed": args.sample_seed, "spread": args.sample_spread,
+        "chain": args.sample_chain, "targets": not args.sample_no_targets})
+    os.environ[SR.ENV_ACTIVE] = "1"
+    os.environ.setdefault("PYANTIGEN_SIGMA_FLOOR", "fixed")
+    os.environ.setdefault("PYANTIGEN_SKIP_WALD", "1")
+    os.environ.setdefault("PYANTIGEN_PROFILE_STORE_TAG", SR.DEFAULT_TAG)   # the chains' own store, with the profile's floors: it never writes into the profile's
 
 
 def _check_exact(args, parser):
